@@ -6,6 +6,8 @@ import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import { Message } from '@arco-design/web-vue';
 import ExecutionTaskList from '../../task-execution/components/ExecutionTaskList.vue';
+import TaskExportDialog from '../../task-execution/components/TaskExportDialog.vue';
+import { localWordExportSource } from '../../task-execution/utils/localWordExport';
 import AppDetailHeader from '../../../design/components/AppDetailHeader.vue';
 import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
 import AppStatusTag from '../../../design/components/AppStatusTag.vue';
@@ -22,6 +24,7 @@ const route = useRoute(); const router = useRouter();
 syncTechnicalSections();
 const current = computed(() => technicalTasks.find(task => task.id === route.params.id));
 const draft = ref<TechnicalTask>();
+const exportSource = (task: TechnicalTask) => localWordExportSource(task, 'technical');
 const dirty = ref(false);
 const saving = ref(false);
 const valuesRef = ref<InstanceType<typeof VehicleValues>>();
@@ -99,10 +102,10 @@ onBeforeUnmount(()=>window.removeEventListener('beforeunload',beforeUnload));
 </script>
 <template>
   <main class="technical-page">
-    <ExecutionTaskList v-if="!route.params.id" module="technical" :rows="technicalTasks" :withdraw-task="withdrawTechnicalTask" />
+    <ExecutionTaskList v-if="!route.params.id" module="technical" :rows="technicalTasks" :export-source="id => exportSource(technicalTasks.find(row => row.id === id)!)" :withdraw-task="withdrawTechnicalTask" />
     <template v-else-if="draft">
       <AppDetailHeader ancestor-to="/tasks/technical" :ancestor-label="t('tech.title')" :current-label="route.params.mode === 'execute' ? t('executionWorkspace.execute') : route.params.mode === 'edit' ? t('executionWorkspace.edit') : route.params.mode === 'review' ? t('executionWorkspace.review') : t('executionWorkspace.detail')">
-        <template #actions><a-space v-if="participant"><a-button class="app-btn-neutral" :disabled="saving" @click="router.push('/tasks/technical')">{{ t('templates.cancel') }}</a-button><a-button type="outline" class="app-btn-neutral technical-draft-button" :loading="saving" :disabled="!ready || valuesRef?.imageBusy" @click="persist()">{{ t('vehicle.save') }}</a-button><a-button type="primary" :loading="saving" :disabled="!ready || !valuesRef?.hasMineFields || valuesRef?.mineSubmitted || valuesRef?.imageBusy" @click="submitCurrent">{{ t('vehicle.submit') }}</a-button></a-space><a-space v-else-if="canReview"><a-button class="app-btn-neutral" :disabled="saving" @click="review('rejected')">{{ t('vehicle.reject') }}</a-button><a-button type="primary" :loading="saving" @click="review('completed')">{{ t('vehicle.pass') }}</a-button></a-space></template>
+        <template #actions><a-space v-if="participant"><a-button class="app-btn-neutral" :disabled="saving" @click="router.push('/tasks/technical')">{{ t('templates.cancel') }}</a-button><a-button type="outline" class="app-btn-neutral technical-draft-button" :loading="saving" :disabled="!ready || valuesRef?.imageBusy" @click="persist()">{{ t('vehicle.save') }}</a-button><a-button type="primary" :loading="saving" :disabled="!ready || !valuesRef?.hasMineFields || valuesRef?.mineSubmitted || valuesRef?.imageBusy" @click="submitCurrent">{{ t('vehicle.submit') }}</a-button></a-space><a-space v-else-if="canReview"><a-button class="app-btn-neutral" :disabled="saving" @click="review('rejected')">{{ t('vehicle.reject') }}</a-button><a-button type="primary" :loading="saving" @click="review('completed')">{{ t('vehicle.pass') }}</a-button></a-space><TaskExportDialog v-if="draft.status === 'completed'" :source="exportSource(current || draft)" /></template>
       </AppDetailHeader><TaskPauseNotice v-if="draft" :project="draft.project" :status="draft.status" />
       <TaskInformationSection><dl class="technical-facts"><div v-for="key in basics" :key="key"><dt><AppFieldLabel context="detail" colon :text="fieldLabel(key)" /></dt><dd><AppStatusTag v-if="key === 'status'" :role="statusRole(draft.status,'tasks')" :label="fieldValue(key)" /><template v-else>{{ fieldValue(key) }}</template></dd></div></dl></TaskInformationSection>
       <div class="detail-block" role="region" :aria-label="t('executionWorkspace.configuration')"><h2>{{ t('executionWorkspace.configuration') }}</h2><a-alert v-if="!ready && participant" type="warning" class="gate-warning">{{ t('tech.gate') }}</a-alert><VehicleValues :key="draft.id" ref="valuesRef" :model-value="draft" :readonly="!editable || saving" :manager="coordinator" :actor="MOCK_CURRENT_USER.name" :actor-id="MOCK_CURRENT_USER.accountId" :filling-mode="['execute','edit'].includes(String(route.params.mode)) && ['pending','submitting','active','rejected','withdrawn'].includes(draft.status)" show-parts :table-label="t('executionWorkspace.configuration')" :positive-entry-id="draft.referenceEntryId" :positive-message="t('tech.required')" @change="dirty=true" @save="(done,review)=>persist(review ? 'reviewing' : undefined, true).then(done)" /></div>

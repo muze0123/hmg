@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { currentApiUser } from '../../../shared/api/hmg';
 import {
   createDownloadTaskRecords,
   createImportTaskRecords,
@@ -21,6 +22,17 @@ export const useTaskCenterStore = defineStore('task-center', () => {
   const downloadTasks = ref<DownloadTaskRecord[]>(createDownloadTaskRecords());
   const visible = ref(false);
   const activeTab = ref<TaskKind>('import');
+  const sessionDownloads = new Set<string>();
+
+  watch(currentApiUser, () => {
+    if (!sessionDownloads.size) return;
+    downloadTasks.value = downloadTasks.value.filter(task => {
+      if (!sessionDownloads.has(task.id)) return true;
+      if (task.fileUrl) URL.revokeObjectURL(task.fileUrl);
+      return false;
+    });
+    sessionDownloads.clear();
+  }, { flush: 'sync' });
 
   const processingCount = computed(
     () =>
@@ -55,7 +67,8 @@ export const useTaskCenterStore = defineStore('task-center', () => {
   }
 
   /** 业务页新增下载任务，新任务置顶展示 */
-  function addDownloadTask(record: DownloadTaskRecord) {
+  function addDownloadTask(record: DownloadTaskRecord, sessionBound = false) {
+    if (sessionBound) sessionDownloads.add(record.id);
     downloadTasks.value = [record, ...downloadTasks.value];
   }
 

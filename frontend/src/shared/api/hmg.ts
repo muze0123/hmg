@@ -3,16 +3,35 @@ import { useUserProfileStore } from '../../app/stores/userProfile';
 export const currentApiUser = ref('');
 let authorization = '';
 export class ApiError extends Error {
-  constructor(public status: number, public body: { code?: string; errors?: { path: string; code: string }[] }) { super(body.code || String(status)); }
+  constructor(public status: number, public body: { code?: string; message?: string; errors?: { path: string; code: string }[] }) { super(body.code || String(status)); }
 }
-export async function request<T>(path: string, body?: unknown, method = 'GET', headers: Record<string,string> = {}): Promise<T> {
-  const response = await fetch(`/api/v1${path}`, { method, headers: { 'Content-Type': 'application/json', ...(authorization ? { Authorization: authorization } : {}), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-  const payload = await response.json().catch(() => ({}));
+async function authorizedFetch(path: string, options: RequestInit) {
+  const headers = new Headers(options.headers);
+  if (authorization) headers.set('Authorization', authorization);
+  const response = await fetch(`/api/v1${path}`, { ...options, headers });
   if (!response.ok) {
     if (response.status === 401) { currentApiUser.value = ''; authorization = ''; }
-    throw new ApiError(response.status, payload);
+    throw new ApiError(response.status, await response.json().catch(() => ({})));
   }
-  return payload as T;
+  return response;
+}
+export async function request<T>(path: string, body?: unknown, method = 'GET', headers: Record<string,string> = {}): Promise<T> {
+  const multipart = body instanceof FormData;
+  const response = await authorizedFetch(path, {
+    method,
+    headers: { ...(multipart ? {} : { 'Content-Type': 'application/json' }), ...headers },
+    body: multipart ? body : body === undefined ? undefined : JSON.stringify(body),
+  });
+  return response.json().catch(() => ({}));
+}
+
+export async function requestFile(path: string, body?: unknown): Promise<Blob> {
+  const response = await authorizedFetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return response.blob();
 }
 export interface MeProfile { account: string; tenantId: string; tenantName: string | null; displayName: string | null; department: string | null; roles: string[] }
 export async function signIn(username: string, password: string) {

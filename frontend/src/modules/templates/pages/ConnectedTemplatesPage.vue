@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Message } from '@arco-design/web-vue';
 import { IconPlus, IconMore } from '@arco-design/web-vue/es/icon';
+import AppDetailHeader from '../../../design/components/AppDetailHeader.vue';
 import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
 import AppFormLayout from '../../../design/components/AppFormLayout.vue';
 import AppListToolbar from '../../../design/components/AppListToolbar.vue';
@@ -14,8 +15,7 @@ import { currentApiUser, request, kinds, formats, type Schema, type TemplateVers
 import { usePendingChanges } from '../../../shared/api/usePendingChanges';
 const { t } = useI18n();
 const route=useRoute();
-watch(()=>route.params.section,()=>{page.value=1;});
-const usage=computed(()=>route.params.section==='usage');
+const usage=computed(()=>route.meta.templateUsage === true);
 const taskRows=ref<TaskView[]>([]);
 const bindings=computed(()=>taskRows.value.flatMap(task=>{
  const rows:{id:string;taskId:string;taskName:string;version:string;name:string;kind:string}[]=[];
@@ -25,6 +25,11 @@ const bindings=computed(()=>taskRows.value.flatMap(task=>{
 const rows = ref<TemplateVersion[]>([]); const loading = ref(false); const failure = ref(false); const busy = ref(false);
 const keyword = ref(''); const applied = ref(''); const page = ref(1); const size = ref(10);
 const draft = ref<Schema>(); const initial = ref(''); const selected = ref<TemplateVersion>();
+watch(usage, () => {
+  page.value = 1;
+  draft.value = undefined;
+  selected.value = undefined;
+});
 const dirty = computed(() => !!draft.value && JSON.stringify(draft.value) !== initial.value);
 const leave = usePendingChanges(dirty, busy);
 const publish = ref<TemplateVersion>();
@@ -65,11 +70,16 @@ async function publishVersion() {
 <template>
   <ApiSession><section class="connected-templates">
     <template v-if="usage">
-      <section class="surface"><AppListToolbar :title="t('connected.usage')" /><a-alert v-if="failure" type="error">{{t('connected.loadFailed')}} <a-button @click="load">{{t('connected.retry')}}</a-button></a-alert><a-table :data="bindings.slice((page-1)*size,page*size)" row-key="id" :loading="loading" :bordered="false" :pagination="false" :scroll="{x:700}"><template #columns><a-table-column data-index="name" :title="t('connected.name')" :width="200"/><a-table-column data-index="version" :title="t('connected.revision')" :width="120"/><a-table-column data-index="taskName" :title="t('connected.tasks')" :width="200"/></template><template #empty><a-empty :description="t('connected.empty')"/></template></a-table><AppPagination v-model:current="page" v-model:page-size="size" :total="bindings.length" /></section>
+      <AppDetailHeader class="usage-header" ancestor-to="/templates/configuration" :ancestor-label="t('templates.filling')" :current-label="t('templates.usage')" />
+      <section class="surface"><AppListToolbar :title="t('templates.listTitle')" /><a-alert v-if="failure" type="error">{{t('connected.loadFailed')}} <a-button @click="load">{{t('connected.retry')}}</a-button></a-alert><a-table :data="bindings.slice((page-1)*size,page*size)" row-key="id" :loading="loading" :bordered="false" :pagination="false" :scroll="{x:700}"><template #columns><a-table-column data-index="name" :title="t('connected.name')" :width="200"/><a-table-column data-index="version" :title="t('connected.revision')" :width="120"/><a-table-column data-index="taskName" :title="t('connected.tasks')" :width="200"/></template><template #empty><a-empty :description="t('connected.empty')"/></template></a-table><AppPagination v-model:current="page" v-model:page-size="size" :total="bindings.length" /></section>
     </template>
     <template v-else-if="!draft && !selected">
-      <form class="filter-panel" @submit.prevent="applied=keyword.trim();page=1"><div class="filter-field"><AppFieldLabel :text="t('connected.name')" context="filter" for="connected-template-search-input" /><a-input id="connected-template-search" :input-attrs="{id: 'connected-template-search-input'}" v-model="keyword" class="app-filter-control" allow-clear /></div><a-button @click="keyword='';applied='';page=1">{{ t('connected.reset') }}</a-button><a-button type="primary" html-type="submit">{{ t('connected.search') }}</a-button></form>
-      <section class="surface"><AppListToolbar :title="t('connected.templates')"><template #actions><a-button type="primary" @click="create()"><template #icon><IconPlus /></template>{{ t('connected.newVersion') }}</a-button></template></AppListToolbar>
+      <form class="filter-panel" @submit.prevent="applied=keyword.trim();page=1"><div class="filter-field"><AppFieldLabel :text="t('connected.name')" context="filter" for="connected-template-search-input" /><a-input id="connected-template-search" :input-attrs="{id: 'connected-template-search-input'}" v-model="keyword" class="app-filter-control" allow-clear /></div><a-button @click="keyword='';applied='';page=1">{{ t('connected.reset') }}</a-button><a-button type="primary" html-type="submit">{{ t('connected.search') }}</a-button>
+        <a-button html-type="button" type="text" class="usage-entry" @click="$router.push({ name: 'template-usage' })">
+          {{ t('templates.usage') }}
+        </a-button>
+      </form>
+      <section class="surface"><AppListToolbar :title="t('templates.filling')"><template #actions><a-button type="primary" @click="create()"><template #icon><IconPlus /></template>{{ t('connected.newVersion') }}</a-button></template></AppListToolbar>
         <a-alert v-if="failure" type="error">{{ t('connected.loadFailed') }} <a-button type="text" @click="load">{{ t('connected.retry') }}</a-button></a-alert>
         <a-table :data="filtered.slice((page-1)*size,page*size)" row-key="id" :pagination="false" :bordered="false" :loading="loading" :scroll="{x:900}"><template #columns>
           <a-table-column :title="t('connected.name')" :width="200"><template #cell="{record}">{{ record.schema.name }}</template></a-table-column>
@@ -106,6 +116,8 @@ async function publishVersion() {
   </section></ApiSession>
 </template>
 <style scoped>
+.usage-entry { margin-inline-start: auto; }
+.usage-header { margin-bottom: var(--mt-ds-space-3); }
 .connected-templates { display:grid; gap:var(--mt-ds-space-4); min-width:0; }
 .surface,.filter-panel { background:var(--mt-ds-surface); padding:var(--mt-ds-space-4); min-width:0; }
 .filter-panel,.toolbar,.row-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--mt-ds-space-3); }

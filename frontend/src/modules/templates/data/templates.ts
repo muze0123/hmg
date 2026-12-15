@@ -192,12 +192,34 @@ export const templateRecords = ref<TemplateRecord[]>(types.flatMap((type, index)
     // 区域与国家取自同一映射：保证每条记录的 country 确实属于其 region。
     const region = TEMPLATE_REGION_CODES[n % TEMPLATE_REGION_CODES.length]!;
     const country = TEMPLATE_REGION_COUNTRY_MAP[region]![0]!;
+    /**
+     * 模版级引用（2026-12-15 用户裁决）：测试记录 / 报告 / 证书必须引用技术资料，
+     * 法规编号派生自被引用的技术资料模版，不在本模版单独选择；技术资料引用车型配置。
+     * 引用目标固定在已完成（completed）模版：technical=TPL-2-3/2-7，testing=TPL-3-3/3-7，
+     * report=TPL-4-3/4-7，vehicle=TPL-1-3/1-7。两类已完成模版必须引用不同的技术资料模版，
+     * 否则执行抽屉新增第二行时，同法规模版会被占用规则全部禁用，导致无法再选择模版。
+     */
+    const refNumber = n >= 4 ? 7 : 3;
+    const technicalRef = `TPL-2-${refNumber}`;
+    const testingRef = `TPL-3-${refNumber}`;
+    const reportRef = `TPL-4-${refNumber}`;
+    const vehicleRef = `TPL-1-${refNumber}`;
+    // 与 TPL-2-{3|7} 自身的 regulation 公式一致，保证引用链派生值与源头模版法规相同。
+    const linkedRegulation = TEMPLATE_REGULATIONS[(refNumber - 1) % TEMPLATE_REGULATIONS.length]!;
+    const refFields = type === 'technical' ? { refVehicle: vehicleRef }
+      : type === 'testing' ? { refTechnical: technicalRef }
+      : type === 'report' ? { refTechnical: technicalRef, refTesting: testingRef }
+      : type === 'certificate' ? { refTechnical: technicalRef, refReport: reportRef }
+      : {};
     return {
       id: `TPL-${index + 1}-${n + 1}`,
       type,
       name: templateNames[type]![n]!,
       description: `${descriptions[type]} ${String(n + 1).padStart(2, '0')}`,
-      regulation: TEMPLATE_REGULATIONS[n % TEMPLATE_REGULATIONS.length]!,
+      regulation: (['testing', 'report', 'certificate'] as string[]).includes(type)
+        ? linkedRegulation
+        : TEMPLATE_REGULATIONS[n % TEMPLATE_REGULATIONS.length]!,
+      ...refFields,
       region,
       country,
       vehicleType: TEMPLATE_VEHICLE_TYPE_CODES[n % TEMPLATE_VEHICLE_TYPE_CODES.length]!,
@@ -223,18 +245,18 @@ export const templateRecords = ref<TemplateRecord[]>(types.flatMap((type, index)
         { id: `technical-${n}-description`, number: '03', name: '技术说明', format: 'rich', note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
         { id: `technical-${n}-version`, number: '04', name: '产品版本', format: 'text', note: '', tag: 'TAG-SALES', partsCertificate: 'no' },
       ] : type === 'testing' ? [
-        { id: `testing-${n}-project`, number: '01', name: '试验项目', format: 'text', technical: 'TPL-2-3', note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
-        { id: `testing-${n}-method`, number: '02', name: '试验方法', format: 'rich', technical: 'TPL-2-3', note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
-        { id: `testing-${n}-measurement`, number: '03', name: '测量值', format: 'number', technical: 'TPL-2-3', note: '', tag: 'TAG-PROJECT', partsCertificate: 'yes' },
-        { id: `testing-${n}-conditions`, number: '04', name: '试验条件', format: 'table', columns: ['参数', '结果'], technical: 'TPL-2-3', note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
-        { id: `testing-${n}-sequence`, number: '05', name: '有序编号', format: 'ordered', technical: 'TPL-2-3', note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
+        { id: `testing-${n}-project`, number: '01', name: '试验项目', format: 'text', technical: technicalRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
+        { id: `testing-${n}-method`, number: '02', name: '试验方法', format: 'rich', technical: technicalRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
+        { id: `testing-${n}-measurement`, number: '03', name: '测量值', format: 'number', technical: technicalRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'yes' },
+        { id: `testing-${n}-conditions`, number: '04', name: '试验条件', format: 'table', columns: ['参数', '结果'], technical: technicalRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
+        { id: `testing-${n}-sequence`, number: '05', name: '有序编号', format: 'ordered', technical: technicalRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
       ] : type === 'report' ? [
-        { id: `report-${n}-scope`, number: '01', name: '报告范围', format: 'text', technical: 'TPL-2-3', testing: 'TPL-3-3', note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
-        { id: `report-${n}-analysis`, number: '02', name: '分析说明', format: 'rich', technical: 'TPL-2-3', testing: 'TPL-3-3', note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
-        { id: `report-${n}-result`, number: '03', name: '结果明细', format: 'table', columns: ['项目', '结果'], technical: 'TPL-2-3', testing: 'TPL-3-3', note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
+        { id: `report-${n}-scope`, number: '01', name: '报告范围', format: 'text', technical: technicalRef, testing: testingRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
+        { id: `report-${n}-analysis`, number: '02', name: '分析说明', format: 'rich', technical: technicalRef, testing: testingRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
+        { id: `report-${n}-result`, number: '03', name: '结果明细', format: 'table', columns: ['项目', '结果'], technical: technicalRef, testing: testingRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
       ] : type === 'certificate' ? [
-        { id: `certificate-${n}-scope`, number: '01', name: '认证范围', format: 'text', technical: 'TPL-2-3', testing: 'TPL-3-3', report: 'TPL-4-3', note: '', tag: 'TAG-PROJECT', partsCertificate: 'yes' },
-        { id: `certificate-${n}-description`, number: '02', name: '认证说明', format: 'rich', technical: 'TPL-2-3', testing: 'TPL-3-3', report: 'TPL-4-3', note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
+        { id: `certificate-${n}-scope`, number: '01', name: '认证范围', format: 'text', technical: technicalRef, testing: testingRef, report: reportRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'yes' },
+        { id: `certificate-${n}-description`, number: '02', name: '认证说明', format: 'rich', technical: technicalRef, testing: testingRef, report: reportRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
       ] : [],
     };
   })));

@@ -462,7 +462,6 @@ function confirmDelete() {
 
     <ConfirmDialog v-model:visible="exportOpen" icon="info" :title="t('sections.exportNotice.title')" :description="[t('tags.exportScope'), t('sections.exportNotice.line2')]" :ok-text="t('sections.exportNotice.confirm')" :ok-loading="exporting" :cancel-disabled="exporting" :dismissible="!exporting" @confirm="exportRows" />
     <ConfirmDialog
-      plain-title
       :visible="deleteOpen"
       icon="warning"
       :title="t('tags.remove')"

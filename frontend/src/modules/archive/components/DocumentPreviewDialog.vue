@@ -17,7 +17,8 @@ import { createArchiveFile, fileExtension, previewKind } from '../data/preview';
 const props = defineProps<{
   visible: boolean;
   row?: Deliverable;
-  project: ArchiveProject;
+  project?: ArchiveProject;
+  file?: File;
 }>();
 const emit = defineEmits<{
   'update:visible': [value: boolean];
@@ -32,7 +33,7 @@ const OfficeDocx = asComponent(() => import('@vue-office/docx'));
 const OfficeExcel = asComponent(() => import('@vue-office/excel'));
 
 const TEXT_EXTENSIONS = new Set(['txt', 'json', 'md', 'csv', 'log', 'xml']);
-const name = computed(() => props.row?.name ?? '');
+const name = computed(() => props.file?.name ?? props.row?.name ?? '');
 const kind = computed(() => previewKind(name.value));
 const unsupported = computed(() => kind.value === 'text' && !TEXT_EXTENSIONS.has(fileExtension(name.value)));
 
@@ -49,15 +50,15 @@ function revoke() {
   src.value = '';
 }
 async function generate() {
-  if (!props.visible || !props.row) return;
-  const row = props.row;
+  const { row, file, project } = props;
+  if (!props.visible || (!file && !(row && project))) return;
   loading.value = true;
   failed.value = false;
   rendered.value = false;
   textContent.value = '';
   revoke();
   try {
-    const blob = await createArchiveFile(row, props.project);
+    const blob = file ?? await createArchiveFile(row!, project!);
     if (!props.visible) return;
     if (kind.value === 'text') textContent.value = await blob.text();
     objectUrl = URL.createObjectURL(blob);
@@ -72,7 +73,7 @@ function close() { emit('update:visible', false); }
 function onRendered() { rendered.value = true; }
 function onError() { failed.value = true; loading.value = false; }
 
-watch(() => [props.visible, props.row] as const, ([visible]) => {
+watch(() => [props.visible, props.row, props.file] as const, ([visible]) => {
   if (visible) void generate();
   else revoke();
 }, { immediate: true });
@@ -83,7 +84,7 @@ onBeforeUnmount(revoke);
   <a-modal
     :visible="visible"
     :title="name || t('archive.previewTitle')"
-    :width="880"
+    width="min(880px, calc(100vw - 32px))"
     :mask-closable="true"
     :esc-to-close="true"
     class="archive-preview-modal"

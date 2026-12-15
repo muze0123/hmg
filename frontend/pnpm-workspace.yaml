@@ -4,6 +4,7 @@ allowBuilds:
   '@vue-office/docx': false
   '@vue-office/excel': false
   '@vue-office/pdf': false
+  core-js: false
   es5-ext: true
   esbuild: true
   fsevents: true

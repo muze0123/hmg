@@ -13,6 +13,8 @@ import { IconSearch, IconRefresh, IconFilter, IconSettings, IconDownload } from 
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import AppPagination from '../../../design/components/AppPagination.vue';
 import AppStatusTag from '../../../design/components/AppStatusTag.vue';
+import TaskExportDialog from '../../task-execution/components/TaskExportDialog.vue';
+import { localWordExportSource } from '../../task-execution/utils/localWordExport';
 import AppDetailHeader from '../../../design/components/AppDetailHeader.vue';
 import { statusRole } from '../../../shared/status';
 import ColumnSettingsPopover, { type ColumnSettingsItem } from '../../../shared/components/ColumnSettingsPopover.vue';
@@ -63,7 +65,7 @@ function cellText(row: Vehicle, key: FieldKey) { if (key === 'status') return t(
 function applyFilters() { applied.value = { ...filterDraft }; page.value = 1; }
 function resetFilters() { for (const key of FIELD_KEYS) delete filterDraft[key]; applied.value = {}; page.value = 1; }
 const hasApplied = computed(() => Object.values(applied.value).some(Boolean));
-/** 审批中行的操作由工具栏视角切换控件决定，不按行的 executor/reviewer 字段判定（与证书库 / 模版管理契约一致）。 */
+/** 审批中行的操作采用默认提交人视角，不按行的 executor/reviewer 字段判定（与证书库 / 模版管理契约一致）。 */
 type ViewMode = 'submitter' | 'approver';
 const viewMode = ref<ViewMode>('submitter');
 function canParticipate(row: Vehicle) { return row.executor === MOCK_CURRENT_USER.name || row.assignments?.some(group => assignmentIsMine(group,MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId)); }
@@ -264,10 +266,10 @@ function finishLeave(allow: boolean) {
         <div class="app-filter-actions"><a-button type="primary" html-type="submit"><template #icon><IconSearch /></template>{{ t('designSystem.search') }}</a-button><a-button class="app-btn-neutral" @click="resetFilters"><template #icon><IconRefresh /></template>{{ t('designSystem.reset') }}</a-button><ColumnSettingsPopover v-model:visible="filterSettingsOpen" :items="settingsItems(filterSettings)" :default-items="settingsItems(defaultFilters)" :title="t('sections.filters.settings')" :list-aria-label="t('sections.filters.settings')" :show-label="t('sections.filters.show')" :restore-label="t('sections.filters.restore')" @change="changeFilters"><a-tooltip :content="t('sections.filters.settings')"><a-button class="app-btn-neutral vehicle-icon-button" :aria-label="t('sections.filters.settings')"><IconFilter /></a-button></a-tooltip></ColumnSettingsPopover></div>
       </form>
       <div class="vehicle-list">
-        <div class="vehicle-toolbar"><a-button class="app-btn-neutral" @click="requestExport"><template #icon><IconDownload /></template>{{ t('vehicle.export') }}</a-button><div class="toolbar-settings"><a-select v-model="viewMode" class="view-mode-select" :aria-label="t('executionList.viewMode')"><a-option value="submitter">{{ t('executionList.submitterView') }}</a-option><a-option value="approver">{{ t('executionList.approverView') }}</a-option></a-select><ColumnSettingsPopover v-model:visible="columnSettingsOpen" :items="settingsItems(columnSettings)" :default-items="settingsItems(defaultColumns)" :title="t('sections.columns.settings')" :list-aria-label="t('sections.columns.settings')" :show-label="t('sections.filters.show')" :restore-label="t('sections.filters.restore')" @change="changeColumns"><a-tooltip :content="t('sections.columns.settings')"><a-button class="app-btn-neutral vehicle-icon-button" :aria-label="t('sections.columns.settings')"><IconSettings /></a-button></a-tooltip></ColumnSettingsPopover></div></div>
+        <div class="vehicle-toolbar"><a-button class="app-btn-neutral" @click="requestExport"><template #icon><IconDownload /></template>{{ t('vehicle.export') }}</a-button><div class="toolbar-settings"><ColumnSettingsPopover v-model:visible="columnSettingsOpen" :items="settingsItems(columnSettings)" :default-items="settingsItems(defaultColumns)" :title="t('sections.columns.settings')" :list-aria-label="t('sections.columns.settings')" :show-label="t('sections.filters.show')" :restore-label="t('sections.filters.restore')" @change="changeColumns"><a-tooltip :content="t('sections.columns.settings')"><a-button class="app-btn-neutral vehicle-icon-button" :aria-label="t('sections.columns.settings')"><IconSettings /></a-button></a-tooltip></ColumnSettingsPopover></div></div>
         <a-table :columns="columns" :data="rows.slice((page - 1) * pageSize, page * pageSize)" :scroll="{ x: tableWidth }" :pagination="false" :bordered="false" row-key="id" @sorter-change="handleSort">
           <template #field="{ record, column }"><AppStatusTag v-if="column.dataIndex === 'status'" :role="statusRole(displayedTaskStatus(record.projectId || '', record.status), 'vehicle')" :label="t(`taskStatus.${displayedTaskStatus(record.projectId || '', record.status)}`)" /><AppStatusTag v-else-if="column.dataIndex === 'priority'" :role="priorityRoles[record.priority as TaskPriority]" :label="projectLabel(record.priority)" /><span v-else class="execution-cell-text" :class="{'is-task-number':column.dataIndex==='id'}" :title="cellText(record, column.dataIndex)">{{ cellText(record, column.dataIndex) }}</span><small v-if="column.dataIndex === 'status' && taskPaused(record.projectId || '', record.status)" :title="`${t('taskPause.previous')}: ${t(`taskStatus.${record.status}`)}`" class="pause-reason">{{ t('taskPause.reason') }}</small></template>
-          <template #action="{ record }"><a-space><a-link @click="go(record, 'detail')">{{ t('vehicle.detail') }}</a-link><a-link :disabled="taskPaused(record.projectId || '', record.status)" :title="taskPaused(record.projectId || '', record.status) ? t('taskPause.disabled') : undefined" v-if="rowAction(record)" @click="performAction(record)">{{ t(`vehicle.${rowAction(record)}`) }}</a-link></a-space></template>
+          <template #action="{ record }"><a-space><a-link @click="go(record, 'detail')">{{ t('vehicle.detail') }}</a-link><a-link :disabled="taskPaused(record.projectId || '', record.status)" :title="taskPaused(record.projectId || '', record.status) ? t('taskPause.disabled') : undefined" v-if="rowAction(record)" @click="performAction(record)">{{ t(`vehicle.${rowAction(record)}`) }}</a-link><TaskExportDialog v-if="record.status === 'completed'" :source="localWordExportSource(record, 'vehicle')" inline /></a-space></template>
           <template #empty><a-empty :description="hasApplied ? t('vehicle.noMatch') : t('vehicle.empty')" /></template>
         </a-table><AppPagination v-model:current="page" v-model:page-size="pageSize" :total="rows.length" />
       </div>
@@ -288,6 +290,7 @@ function finishLeave(allow: boolean) {
             <a-button class="app-btn-neutral" :disabled="saving" @click="review('rejected')">{{ t('vehicle.reject') }}</a-button>
             <a-button type="primary" :loading="saving" @click="review('completed')">{{ t('vehicle.pass') }}</a-button>
           </a-space>
+          <TaskExportDialog v-if="draft.status === 'completed'" :source="localWordExportSource(draft, 'vehicle')" />
         </template>
       </AppDetailHeader><TaskPauseNotice v-if="draft" :project="draft.projectId || ''" :status="draft.status" />
       <TaskInformationSection>
@@ -326,7 +329,7 @@ function finishLeave(allow: boolean) {
   </a-form>
   <template #footer><a-space><a-button class="app-btn-neutral" :disabled="saving" @click="closeApproval">{{ t('templates.cancel') }}</a-button><a-button type="primary" :loading="saving" @click="confirmApproval">{{ t('designSystem.confirm') }}</a-button></a-space></template>
 </a-modal>
-<ConfirmDialog plain-title :visible="!!withdrawTarget" :title="t('vehicle.withdrawTitle')" @update:visible="withdrawTarget = undefined" @confirm="withdraw" />
+<ConfirmDialog :visible="!!withdrawTarget" :title="t('vehicle.withdrawTitle')" @update:visible="withdrawTarget = undefined" @confirm="withdraw" />
 <ConfirmDialog :visible="exportOpen" :title="t('sections.exportNotice.title')" :description="[t('vehicle.exportNotice'), t('sections.exportNotice.line2')]" :ok-loading="exporting" :dismissible="!exporting" @update:visible="value => { if (!exporting) exportOpen = value; }" @confirm="confirmExport" />
 <ConfirmDialog unsaved :visible="leaveVisible" :title="t('vehicle.unsaved')" @update:visible="finishLeave(false)" @confirm="finishLeave(true)" />
 </template>
@@ -338,7 +341,6 @@ function finishLeave(allow: boolean) {
 .filters { padding: var(--mt-ds-space-4); background: var(--app-surface); }
 .vehicle-toolbar { display: flex; justify-content: space-between; gap: var(--mt-ds-space-2); margin-bottom: var(--mt-ds-space-4); }
 .toolbar-settings { display: flex; align-items: center; gap: var(--mt-ds-space-2); flex-wrap: nowrap; }
-.toolbar-settings :deep(.view-mode-select) { flex: 0 0 160px; width: 160px; }
 .vehicle-icon-button { display: inline-grid; flex: 0 0 32px; width: 32px; height: 32px; padding: 0; place-items: center; }
 .vehicle-list { min-width: 0; padding: var(--mt-ds-space-4); background: var(--app-surface); }
 .vehicle-list :deep(.arco-table-th) { height: 50px; background: var(--app-table-header); }

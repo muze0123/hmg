@@ -8,7 +8,11 @@ import { pendingNavigationItems } from './navigation';
  */
 const connected = import.meta.env.VITE_HMG_API_ENABLED === 'true';
 const connectedTasks = () => import('../modules/projects/pages/ConnectedTasksPage.vue');
-const connectedTemplates = () => import('../modules/templates/pages/ConnectedTemplatesPage.vue');
+const templatesPage = connected
+  ? () => import('../modules/templates/pages/ConnectedTemplatesPage.vue')
+  : () => import('../modules/templates/pages/TemplatesPage.vue');
+const exportTemplatesPage = () => import('../modules/templates/pages/ExportTemplatesPage.vue');
+const exportTemplateEditor = () => import('../modules/templates/pages/TemplateFieldsPage.vue');
 const router = createRouter({
   history: createWebHistory(),
   routes: [
@@ -17,7 +21,17 @@ const router = createRouter({
     { path: '/certificate-library/:id?/:mode?', name: 'certificate-library', component: () => import('../modules/certificate-library/pages/CertificateLibraryPage.vue'), meta: { layout: 'product' } },
     { path: '/tags', name: 'tags', component: () => import('../modules/tags/pages/TagsPage.vue'), meta: { layout: 'product' } },
     { path: '/tasks/testing/:id?/:mode?', name: 'testing', component: connected ? connectedTasks : () => import('../modules/testing/pages/TestingPage.vue'), meta: { layout: 'product' } },
-    { path: '/templates/:section(configuration|usage)?', name: 'templates', component: connected ? connectedTemplates : () => import('../modules/templates/pages/TemplatesPage.vue'), meta: { layout: 'product' } },
+    { path: '/templates/export', name: 'export-templates', component: exportTemplatesPage, meta: { layout: 'product' } },
+    { path: '/templates/export/new', name: 'new-export-template', component: exportTemplateEditor, meta: { layout: 'product' } },
+    { path: '/templates/export/:draftId/edit', name: 'edit-export-template', component: exportTemplateEditor, meta: { layout: 'product' } },
+    { path: '/templates/export/:draftId/view', name: 'view-export-template', component: exportTemplateEditor, meta: { layout: 'product' } },
+    { path: '/templates/export/:draftId/review', name: 'review-export-template', component: exportTemplateEditor, meta: { layout: 'product' } },
+    { path: '/templates/export/fields', name: 'template-field-catalog', component: exportTemplatesPage, meta: { layout: 'product' } },
+    { path: '/templates/configuration/usage', name: 'template-usage', component: templatesPage, meta: { layout: 'product', templateUsage: true } },
+    { path: '/templates/configuration', name: 'templates', component: templatesPage, meta: { layout: 'product' } },
+    { path: '/templates/fields', redirect: { name: 'template-field-catalog' } },
+    { path: '/templates/usage', redirect: { name: 'template-usage' } },
+    { path: '/templates', redirect: { name: 'templates' } },
     { path: '/tasks', redirect: '/tasks/certificates' },
     { path: '/tasks/certificates/:id?/:mode?', component: connected ? connectedTasks : () => import('../modules/certificates/pages/CertificatesPage.vue'), meta: { layout: 'product' } },
     { path: '/tasks/reports/:id?/:mode?', name: 'reports', component: connected ? connectedTasks : () => import('../modules/reports/pages/ReportsPage.vue'), meta: { layout: 'product' } },

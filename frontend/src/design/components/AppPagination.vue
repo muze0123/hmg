@@ -26,7 +26,8 @@ function setSize(value: unknown) {
 <template>
   <nav class="mt-pagination app-pagination" :aria-label="t('designSystem.pagination.navigation')">
     <span class="mt-pagination__total">{{ t('designSystem.total', { count: total }) }}</span>
-    <label class="mt-pagination__size">
+    <!-- Keep the label association without forwarding a second click to Arco's internal input. -->
+    <label class="mt-pagination__size" @click.prevent>
       <span class="mt-pagination__accessible">{{ t('designSystem.pagination.size') }}</span>
       <a-select :model-value="pageSize" class="app-page-size" @change="setSize">
         <a-option v-for="size in pageSizes" :key="size" :value="size">{{ t('designSystem.pagination.perPage', { count: size }) }}</a-option>

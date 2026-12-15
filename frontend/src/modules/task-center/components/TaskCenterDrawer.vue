@@ -3,10 +3,11 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Message, type TableColumnData } from '@arco-design/web-vue';
 import { IconRefresh, IconSearch } from '@arco-design/web-vue/es/icon';
-import { TASK_MODULE_KEYS, type DownloadTaskRecord, type ImportTaskRecord, type TaskModuleKey } from '../data/taskCenter';
+import ExcelJS from 'exceljs';
+import { DEMO_ERROR_ROWS, TASK_MODULE_KEYS, type DownloadTaskRecord, type ImportTaskRecord, type TaskModuleKey } from '../data/taskCenter';
 import { useTaskCenterStore } from '../stores/taskCenter';
 
-const { t } = useI18n({ useScope: 'global' });
+const { t, te } = useI18n({ useScope: 'global' });
 const store = useTaskCenterStore();
 
 type AnyTask = ImportTaskRecord | DownloadTaskRecord;
@@ -51,9 +52,11 @@ const tableColumns = computed<TableColumnData[]>(() => [
 /** 横向溢出归表格区所有，不让列被压碎（DESIGN.md · Table） */
 const horizontalWidth = computed(() => tableColumns.value.reduce((total, column) => total + (Number(column.width) || 200), 0));
 
-const moduleOptions = computed(() =>
-  TASK_MODULE_KEYS.map((value) => ({ value, label: t(`taskCenter.modules.${value}`) })),
-);
+const activeTasks = computed<AnyTask[]>(() => store.activeTab === 'import' ? store.importTasks : store.downloadTasks);
+const moduleOptions = computed(() => {
+  const modules = new Set(activeTasks.value.map(task => task.module));
+  return TASK_MODULE_KEYS.filter(value => modules.has(value)).map(value => ({ value, label: t(`taskCenter.modules.${value}`) }));
+});
 const operatorOptions = computed(() =>
   Array.from(new Set([...store.importTasks, ...store.downloadTasks].map((task) => task.operator))).map((value) => ({
     value,
@@ -68,8 +71,7 @@ const hasAppliedFilters = computed(() =>
 const filteredTasks = computed<AnyTask[]>(() => {
   const { module, operator, range } = appliedFilters.value;
   const [from, to] = range;
-  const source: AnyTask[] = store.activeTab === 'import' ? store.importTasks : store.downloadTasks;
-  return source
+  return activeTasks.value
     .filter((task) => {
       if (module && task.module !== module) return false;
       if (operator && task.operator !== operator) return false;
@@ -192,16 +194,61 @@ function triggerDownload(url: string, fileName: string) {
   anchor.remove();
 }
 
-function downloadFile(task: DownloadTaskRecord) {
-  const name = taskFileName(task);
-  if (task.fileUrl) { triggerDownload(task.fileUrl, name); return; }
-  Message.success(`${t('taskCenter.feedback.startDownload')}：${name}`);
+/** 无后端契约下的兜底下载（2026-12-04 用户裁决）：下载必须直接触发浏览器文件下载，不用 toast 代替。
+ *  历史任务（无 Blob URL）按模块生成合成 xlsx，保证点击即得到真实文件。 */
+async function makeFallbackWorkbook(sheetName: string, headers: string[], rows: (string | number)[][], redFirstColumn = false): Promise<string> {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'app';
+  const sheet = workbook.addWorksheet(sheetName, { views: [{ state: 'frozen', ySplit: 1 }] });
+  sheet.addRow(headers);
+  sheet.getRow(1).font = { bold: true };
+  sheet.getRow(1).height = 26;
+  sheet.columns = headers.map((_, index) => ({ width: index === 0 && redFirstColumn ? 44 : 20 }));
+  rows.forEach((row) => {
+    const added = sheet.addRow(row);
+    if (redFirstColumn) added.getCell(1).font = { color: { argb: 'FFFF0000' } };
+  });
+  const blob = new Blob([await workbook.xlsx.writeBuffer() as BlobPart], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  return URL.createObjectURL(blob);
 }
 
-function downloadErrorData(task: ImportTaskRecord) {
+const FALLBACK_SHEET_HEADERS = ['ID', 'Value', 'Remark'];
+/** 演示错误数据的列头（证书库导入模板字段，不含行号）。 */
+const DEMO_ERROR_COLUMNS = ['id', 'name', 'project', 'regulation', 'number', 'issuer', 'agency', 'issued', 'expires', 'status'];
+
+/** 错误说明码 → 当前语言文案（与证书库 errorReasons 保持同一词表） */
+function reasonText(code: string) {
+  const key = `certificateLibrary.errorReasons.${code}`;
+  return te(key) ? t(key) : code;
+}
+
+async function downloadFile(task: DownloadTaskRecord) {
+  const name = taskFileName(task);
+  const url = task.fileUrl ?? await makeFallbackWorkbook(moduleLabel(task.module), FALLBACK_SHEET_HEADERS, [
+    [task.id, task.module, name],
+  ]);
+  triggerDownload(url, name);
+}
+
+async function downloadErrorData(task: ImportTaskRecord) {
   const name = errorFileName(task);
-  if (task.errorUrl) { triggerDownload(task.errorUrl, name); return; }
-  Message.success(`${t('taskCenter.feedback.startDownload')}：${name}`);
+  let url = task.errorUrl;
+  if (!url) {
+    const rows = DEMO_ERROR_ROWS[task.id];
+    if (rows) {
+      // 演示错误数据：错误说明列在首列，按当前语言本地化并红字（2026-12-04 用户裁决）。
+      const header = [t('taskCenter.errorColumn'), ...DEMO_ERROR_COLUMNS];
+      const localized = rows.map(row => [reasonText(String(row[0])), ...row.slice(1)]);
+      url = await makeFallbackWorkbook(moduleLabel(task.module), header, localized, true);
+    } else {
+      url = await makeFallbackWorkbook(moduleLabel(task.module), FALLBACK_SHEET_HEADERS, [
+        [task.id, task.module, name],
+      ]);
+    }
+  }
+  triggerDownload(url, name);
 }
 </script>
 

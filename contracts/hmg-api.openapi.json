@@ -19,6 +19,226 @@
     }
   ],
   "paths": {
+    "/api/v1/export-templates": {
+      "get": {
+        "summary": "List saved export templates for the authenticated tenant",
+        "responses": {
+          "200": {
+            "description": "Saved templates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ExportTemplate"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Save an export template as a draft, or submit a validated Word document to one reviewer",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "versionId"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Existing export template ID when editing"
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 120
+                  },
+                  "versionId": {
+                    "type": "string",
+                    "description": "Published input template version ID"
+                  },
+                  "document": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "A marked .docx up to 10 MB. Submission requires a new or previously saved valid document."
+                  },
+                  "removeDocument": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Clear the existing document when saving a draft"
+                  },
+                  "reviewer": {
+                    "type": "string",
+                    "description": "Eligible reviewer account. Required for submission and optional when saving a draft."
+                  },
+                  "submit": {
+                    "type": "boolean",
+                    "description": "Set true to submit for review or false to save a draft. If omitted, a supplied reviewer implies submission for older clients."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved template",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportTemplate"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or missing input"
+          },
+          "404": {
+            "description": "Template or input version missing in this tenant"
+          },
+          "409": {
+            "description": "Duplicate name or template status conflict"
+          },
+          "422": {
+            "description": "Invalid Word document or field markers"
+          },
+          "503": {
+            "description": "Platform write permissions are unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/tasks/{taskId}/nodes/{nodeId}/export-templates": {
+      "parameters": [
+        {
+          "name": "taskId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "List approved export templates matching the completed subtask and its fixed input version",
+        "responses": {
+          "200": {
+            "description": "Matching templates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ExportTemplate"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Task or node unavailable"
+          },
+          "409": {
+            "description": "Node is not an exportable completed subtask"
+          }
+        }
+      }
+    },
+    "/api/v1/tasks/{taskId}/nodes/{nodeId}/export": {
+      "parameters": [
+        {
+          "name": "taskId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "nodeId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Generate a DOCX or PDF using the completed subtask values",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "templateId",
+                  "format"
+                ],
+                "properties": {
+                  "templateId": {
+                    "type": "string"
+                  },
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "docx",
+                      "pdf"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Generated file",
+            "content": {
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Task, node or template unavailable"
+          },
+          "409": {
+            "description": "The node or template is incompatible"
+          },
+          "422": {
+            "description": "Template rendering failed"
+          },
+          "503": {
+            "description": "PDF conversion is unavailable"
+          }
+        }
+      }
+    },
     "/api/v1/tasks": {
       "post": {
         "parameters": [
@@ -634,6 +854,155 @@
           },
           "404": {
             "description": "Version not visible in this tenant"
+          }
+        }
+      }
+    },
+    "/api/v1/export-templates/reviewers": {
+      "get": {
+        "summary": "List eligible reviewer accounts in the current tenant",
+        "responses": {
+          "200": {
+            "description": "Reviewer accounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Platform template permissions are unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/export-templates/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "delete": {
+        "summary": "Delete an export template",
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "403": {
+            "description": "Current account cannot perform this action"
+          },
+          "404": {
+            "description": "Template not found"
+          },
+          "503": {
+            "description": "Platform template permissions are unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/export-templates/{id}/document": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read the saved Word template document",
+        "responses": {
+          "200": {
+            "description": "Word document",
+            "content": {
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Template or document not found"
+          }
+        }
+      }
+    },
+    "/api/v1/export-templates/{id}/actions": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Withdraw, approve or reject a submitted export template",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "action"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "withdraw",
+                      "approve",
+                      "reject"
+                    ]
+                  },
+                  "opinion": {
+                    "type": "string",
+                    "maxLength": 500
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated template",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportTemplate"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Current account cannot perform this action"
+          },
+          "404": {
+            "description": "Template not found"
+          },
+          "409": {
+            "description": "Template is no longer under review"
+          },
+          "503": {
+            "description": "Platform template permissions are unavailable"
           }
         }
       }
@@ -1365,6 +1734,139 @@
           },
           "skipped": {
             "type": "integer"
+          }
+        }
+      },
+      "ExportTemplate": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "versionId",
+          "kind",
+          "versionName",
+          "revision",
+          "fileName",
+          "status",
+          "history"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "versionId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "versionName": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "fileName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "regulation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "DRAFT",
+              "REVIEWING",
+              "COMPLETED",
+              "REJECTED",
+              "WITHDRAWN"
+            ]
+          },
+          "createdBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reviewer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "opinion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "action",
+                "actor",
+                "time"
+              ],
+              "properties": {
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "draft",
+                    "submit",
+                    "withdraw",
+                    "approve",
+                    "reject"
+                  ]
+                },
+                "actor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "time": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "opinion": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
           }
         }
       }

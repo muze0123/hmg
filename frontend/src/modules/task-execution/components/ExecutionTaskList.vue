@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TaskExportDialog, { type TaskExportSource } from './TaskExportDialog.vue';
 import { displayedTaskStatus, taskPaused } from '../../projects/data/suspension';
 import { computed, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
@@ -22,7 +23,7 @@ interface Row {
   name?: string; priority?: string; createdAt?: string; end?: string; actual?: string;
   assignments?: FillingAssignment[]; owner?: string; executedAt?: string; reviewer?: string; reviewedAt?: string;
 }
-const props = defineProps<{ module: 'testing' | 'reports' | 'certificates' | 'technical'; rows: Row[]; withdrawTask?: (id: string, perspective: 'submitter' | 'approver') => boolean }>();
+const props = defineProps<{ module: 'testing' | 'reports' | 'certificates' | 'technical'; rows: Row[]; exportSource?: (id: string) => TaskExportSource; withdrawTask?: (id: string, perspective: 'submitter' | 'approver') => boolean }>();
 const { t } = useI18n();
 const router = useRouter();
 const taskCenter = useTaskCenterStore();
@@ -41,7 +42,7 @@ const columnItems = computed(() => columns.value.map(item => ({ ...item, label: 
 const filterDefaults = computed(() => defaultFilters().map(item => ({ ...item, label: label(item.key) })));
 const columnDefaults = computed(() => defaultColumns().map(item => ({ ...item, label: label(item.key) })));
 const filterOpen = ref(false), columnOpen = ref(false);
-/** 审批中行的操作由工具栏视角切换控件决定，不按行的 owner/reviewer 字段判定（与证书库 / 模版管理契约一致）。 */
+/** 审批中行的操作采用默认提交人视角，不按行的 owner/reviewer 字段判定（与证书库 / 模版管理契约一致）。 */
 type ViewMode = 'submitter' | 'approver';
 const viewMode = ref<ViewMode>('submitter');
 const draft = reactive<Partial<Record<Key, string>>>({});
@@ -153,18 +154,18 @@ async function exportRows() {
     <section class="panel list-panel" :aria-label="t(`executionList.modules.${module}`)">
       <div class="toolbar"><a-button class="app-btn-neutral" @click="requestExport"><template #icon><IconDownload /></template>{{ t('sections.export') }}</a-button>
         <div class="toolbar-settings">
-          <a-select v-model="viewMode" class="view-mode-select" :aria-label="t('executionList.viewMode')"><a-option value="submitter">{{ t('executionList.submitterView') }}</a-option><a-option value="approver">{{ t('executionList.approverView') }}</a-option></a-select>
+
           <ColumnSettingsPopover v-model:visible="columnOpen" :items="columnItems" :default-items="columnDefaults" :title="t('sections.columns.settings')" :list-aria-label="t('sections.columns.settings')" :show-label="t('sections.filters.show')" :restore-label="t('sections.filters.restore')" @change="columns = $event"><a-tooltip :content="t('sections.columns.settings')"><a-button class="app-btn-neutral icon-button" :aria-label="t('sections.columns.settings')"><IconSettings /></a-button></a-tooltip></ColumnSettingsPopover>
         </div>
       </div>
       <a-table row-key="id" :columns="tableColumns" :data="results.slice((page-1)*pageSize,page*pageSize)" :pagination="false" :bordered="false" :scroll="{ x: visibleColumns.reduce((sum,item) => sum + (item.key === 'name' ? 280 : 180), 170) }" @sorter-change="sort">
         <template #field="{record,column}"><AppStatusTag v-if="column.dataIndex === 'status' || column.dataIndex === 'priority'" :role="column.dataIndex === 'status' ? statusRole(displayedTaskStatus(record.project, record.status), 'tasks') : record.priority === 'urgent' ? 'danger' : record.priority === 'high' ? 'warning' : 'neutral'" :label="cell(record, column.dataIndex)" /><span v-else class="execution-cell-text" :class="{'is-task-number':column.dataIndex==='id'}" :title="cell(record,column.dataIndex)">{{ cell(record,column.dataIndex) }}</span><small v-if="column.dataIndex === 'status' && taskPaused(record.project, record.status)" :title="`${t('taskPause.previous')}: ${t(`taskStatus.${record.status}`)}`" class="pause-reason">{{ t('taskPause.reason') }}</small></template>
-        <template #actions="{record}"><div class="row-actions"><button type="button" @click="open(record,'view')">{{ t('sections.view') }}</button><button v-for="action in actions(record)" :key="action" :disabled="taskPaused(record.project, record.status)" :title="taskPaused(record.project, record.status) ? t('taskPause.disabled') : undefined" type="button" @click="open(record,action)">{{ t(`sections.${action}`) }}</button></div></template>
+        <template #actions="{record}"><div class="row-actions"><button type="button" @click="open(record,'view')">{{ t('sections.view') }}</button><button v-for="action in actions(record)" :key="action" :disabled="taskPaused(record.project, record.status)" :title="taskPaused(record.project, record.status) ? t('taskPause.disabled') : undefined" type="button" @click="open(record,action)">{{ t(`sections.${action}`) }}</button><TaskExportDialog v-if="exportSource && record.status === 'completed'" :source="exportSource(record.id)" inline /></div></template>
         <template #empty><a-empty :description="t(Object.values(applied).some(Boolean) ? 'executionList.noMatch' : 'executionList.empty')" /></template>
       </a-table>
       <AppPagination v-model:current="page" v-model:page-size="pageSize" :total="results.length" />
     </section>
-    <ConfirmDialog plain-title :visible="!!withdrawing" :title="t('taskWithdrawal.confirm')" :description="t('taskWithdrawal.description', { name: withdrawing?.name || withdrawing?.id })" @update:visible="!$event && (withdrawing = undefined)" @confirm="withdraw" />
+    <ConfirmDialog :visible="!!withdrawing" :title="t('taskWithdrawal.confirm')" :description="t('taskWithdrawal.description', { name: withdrawing?.name || withdrawing?.id })" @update:visible="!$event && (withdrawing = undefined)" @confirm="withdraw" />
     <ConfirmDialog v-model:visible="exportOpen" icon="info" :title="t('sections.exportNotice.title')" :description="[t('executionList.exportScope'), t('sections.exportNotice.line2')]" :ok-text="t('sections.exportNotice.confirm')" :ok-loading="exporting" :cancel-disabled="exporting" :dismissible="!exporting" @confirm="exportRows" />
   </div>
 </template>
@@ -176,7 +177,6 @@ async function exportRows() {
 .list-panel { overflow: hidden; }
 .toolbar { display:flex; align-items:center; justify-content:space-between; gap:var(--mt-ds-space-2); margin-bottom:var(--mt-ds-space-4); }
 .toolbar-settings { display:flex; align-items:center; gap:var(--mt-ds-space-2); flex-wrap:nowrap; }
-.toolbar-settings :deep(.view-mode-select) { flex:0 0 160px; width:160px; }
 .icon-button { display:inline-grid; flex:0 0 32px; width:32px; height:32px; padding:0; place-items:center; }
 .execution-list .list-panel :deep(.arco-table-th) { height:50px; padding:0 12px; background:var(--app-table-header); font-weight:400; white-space:nowrap; }
 .execution-list .list-panel :deep(.arco-table-td) { height:50px; padding:8px 12px; border-bottom:1px solid var(--app-divider); background:var(--app-surface); font-weight:400; white-space:nowrap; }

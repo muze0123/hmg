@@ -35,7 +35,7 @@ const taskFields = computed(() => {
 
 <template>
   <AppDetailHeader
-    ancestor-to="/templates/usage"
+    ancestor-to="/templates/configuration/usage"
     :ancestor-label="t('templates.usage')"
     :current-label="t('templateUsage.detail')"
   />

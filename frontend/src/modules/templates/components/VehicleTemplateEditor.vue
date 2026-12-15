@@ -22,13 +22,24 @@ function entryValid(e: Entry) {
     (!['vehicle','technical'].includes(props.record.type) && !!e.number?.trim())
   ));
 }
-const basicKeys = computed<BasicKey[]>(() => ['name',
-  ...(props.record.type === 'technical' ? ['regulationType'] as BasicKey[] : []),
-  ...(props.record.type !== 'vehicle' ? ['regulation'] as BasicKey[] : []),
-  'region','country','vehicleType','version','baseVersion',
-  ...(TEMPLATE_REFERENCE_KEYS[props.record.type] || []) as BasicKey[],
-  'description','versionNote',
-]);
+/** 法规编号派生自「引用技术资料」的类型：测试记录 / 报告 / 证书（2026-12-15 用户裁决）。 */
+const regulationDerived = computed(() => ['testing', 'report', 'certificate'].includes(props.record.type));
+const basicKeys = computed<BasicKey[]>(() => {
+  // 派生类型：法规编号紧跟在「引用技术资料」(refTechnical) 之后；技术资料 / 车型配置仍在名称之后。
+  const refs = (TEMPLATE_REFERENCE_KEYS[props.record.type] || []) as BasicKey[];
+  const orderedRefs: BasicKey[] = [];
+  for (const ref of refs) {
+    orderedRefs.push(ref);
+    if (ref === 'refTechnical') orderedRefs.push('regulation');
+  }
+  return ['name',
+    ...(props.record.type === 'technical' ? ['regulationType'] as BasicKey[] : []),
+    ...(props.record.type !== 'vehicle' && !regulationDerived.value ? ['regulation'] as BasicKey[] : []),
+    'region','country','vehicleType','version','baseVersion',
+    ...orderedRefs,
+    'description','versionNote',
+  ];
+});
 const extraKeys = computed<ConfigExtraKey[]>(() => {
   switch (props.record.type) {
     case 'vehicle': return ['tag'];
@@ -43,6 +54,21 @@ const extraKeys = computed<ConfigExtraKey[]>(() => {
 function references(type: string) { return props.history.filter(r => r.type === type && r.status === 'completed'); }
 function refOptions(key: string) { return references(REF_KEY_TO_TYPE[key] || ''); }
 function refLabel(item: TemplateRecord) { return `${item.name}  ${item.version}`; }
+/**
+ * 法规编号来源（2026-12-15 用户裁决）：技术资料 / 车型配置手动选择；
+ * 测试记录 / 报告 / 证书不可再选，派生自「引用技术资料」所选模版的 regulation。
+ */
+const derivedRegulation = computed(() => {
+  if (!regulationDerived.value) return props.record.regulation;
+  const upstream = props.history.find(r => r.id === props.record.refTechnical);
+  return upstream?.regulation || '';
+});
+function onTechnicalRefChange(value: unknown) {
+  const upstream = props.history.find(r => r.id === value);
+  props.record.regulation = upstream?.regulation || '';
+}
+/** 法规字段对派生类型不强制必填，必填由引用技术资料（refTechnical）保证。 */
+function regulationRequired(key: string): boolean { return !(key === 'regulation' && regulationDerived.value); }
 /** 配置项字段下拉选项：来自被引用的上游模版的配置项。 */
 function configFieldOptions(fieldKey: string): Entry[] {
   const refKey = FIELD_TO_REF_KEY[fieldKey];
@@ -130,15 +156,16 @@ function placeholder(key: string, select = false) { return t(select ? 'templateE
     <div class="editor-block"><h2>{{ t('templateEditor.basic') }}</h2>
     <a-form ref="form" :model="record" layout="vertical" class="basic-fields">
       <template v-for="key in basicKeys" :key="key">
-      <a-form-item :field="key" :rules="['description','versionNote','baseVersion'].includes(key) ? [] : [{ required: true, message: t('templateEditor.required') }]" :required="!['description','versionNote','baseVersion'].includes(key)" :data-template-name="key === 'name' ? '' : undefined">
+      <a-form-item :field="key" :rules="(['description','versionNote','baseVersion'].includes(key) || (key === 'regulation' && regulationDerived)) ? [] : [{ required: true, message: t('templateEditor.required') }]" :required="!['description','versionNote','baseVersion'].includes(key) && regulationRequired(key)" :data-template-name="key === 'name' ? '' : undefined">
         <template #label><AppFieldLabel :text="basicLabel(key)" :colon="true" /></template>
         <a-select v-if="key === 'regulationType'" v-model="record.regulationType" :placeholder="placeholder(key,true)" allow-clear :aria-label="t('templateEditor.regulationType')"><a-option v-for="code in ['basic','single']" :key="code" :value="code">{{ t(code === 'basic' ? 'templateEditor.basicRegulation' : 'templateEditor.single') }}</a-option></a-select>
+        <a-input v-else-if="key === 'regulation' && regulationDerived" class="regulation-derived" :model-value="derivedRegulation" disabled :placeholder="t('templateEditor.regulationFromTechnical')" :aria-label="t('templates.regulation')" />
         <a-select v-else-if="key === 'regulation'" v-model="record.regulation" :placeholder="placeholder(key,true)" allow-clear allow-search :aria-label="t('templates.regulation')"><a-option v-for="code in TEMPLATE_REGULATIONS" :key="code" :value="code">{{ code }}</a-option></a-select>
         <a-textarea v-else-if="key === 'description' || key === 'versionNote'" v-model="record[key]" :placeholder="placeholder(key)" :max-length="200" show-word-limit allow-clear :aria-label="t(key === 'description' ? 'templates.description' : 'templateEditor.versionNote')" />
         <a-select v-else-if="key === 'region'" v-model="record.region" :placeholder="placeholder('region', true)" allow-clear :aria-label="t('templates.region')" @change="record.country = ''"><a-option v-for="region in TEMPLATE_REGION_CODES" :key="region" :value="region">{{ t(`templates.regions.${region}`) }}</a-option></a-select>
         <a-select v-else-if="key === 'country'" v-model="record.country" :placeholder="placeholder('country', true)" :disabled="!record.region" allow-search allow-clear :aria-label="t('templates.country')"><a-option v-for="country in countries" :key="country" :value="country">{{ names.of(country) }}</a-option></a-select>
         <a-select v-else-if="key === 'baseVersion'" v-model="record.baseVersion" class="base-version-select" :placeholder="placeholder('baseVersion', true)" allow-clear :aria-label="t('templateEditor.baseVersion')" @change="value => inherit(String(value))"><a-option v-for="item in historical" :key="item.id" :value="item.id" :label="baseVersionLabel(item)"><span class="base-version-option"><span class="base-version-name">{{ item.name }}</span><span class="base-version-value">{{ item.version }}</span></span></a-option></a-select>
-        <a-select v-else-if="key in REF_KEY_TO_TYPE" v-model="record[key]" class="base-version-select" :data-ref="key" :placeholder="placeholder(key, true)" allow-search allow-clear :aria-label="basicLabel(key)"><a-option v-for="item in refOptions(key)" :key="item.id" :value="item.id" :label="refLabel(item)"><span class="base-version-option"><span class="base-version-name">{{ item.name }}</span><span class="base-version-value">{{ item.version }}</span></span></a-option></a-select>
+        <a-select v-else-if="key in REF_KEY_TO_TYPE" v-model="record[key]" class="base-version-select" :data-ref="key" :placeholder="placeholder(key, true)" allow-search allow-clear :aria-label="basicLabel(key)" @change="key === 'refTechnical' && onTechnicalRefChange($event)"><a-option v-for="item in refOptions(key)" :key="item.id" :value="item.id" :label="refLabel(item)"><span class="base-version-option"><span class="base-version-name">{{ item.name }}</span><span class="base-version-value">{{ item.version }}</span></span></a-option></a-select>
         <a-input v-else v-model="record[key]" :placeholder="placeholder(key)" :max-length="20" show-word-limit allow-clear :aria-label="basicLabel(key)" />
       </a-form-item></template>
     </a-form></div><div class="editor-block">
@@ -190,6 +217,11 @@ td { vertical-align:top; }
 h2 { font-size: var(--mt-ds-font-body); margin: 0 0 16px; }
 .basic-fields.arco-form { display:flex; flex-direction:row; flex-wrap:wrap; gap: 16px; align-items:flex-start; }
 .basic-fields :deep(.arco-form-item) { flex: 0 1 400px; max-width:100%; margin-bottom:0; }
+/* 派生法规禁用框：有值时文本用正文色（黑色）。Arco 禁用态以 -webkit-text-fill-color 覆盖 color，
+   两个属性都要覆写；placeholder 仍保持禁用态灰字。 */
+.regulation-derived :deep(.arco-input-wrapper),
+.regulation-derived :deep(.arco-input) { color:var(--color-text-1); }
+.regulation-derived :deep(.arco-input:not(:placeholder-shown)) { -webkit-text-fill-color:var(--color-text-1); }
 /* 基础版本下拉项：模版名称在左、版本号在右（2026-11-23 用户裁决）。
    Arco 的 option-content 默认按内容收缩，须撑满才能令 flex 的 space-between 真正右对齐；
    下拉面板被 Teleport 到 body，故以 :global + :has 精准命中含目标结构的选项，不波及其它下拉。 */

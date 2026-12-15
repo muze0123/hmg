@@ -18,6 +18,10 @@ export default defineConfig({
     vue(),
     vitePluginForArco({ style: 'css' }),
   ],
+  optimizeDeps: {
+    // 首次导出仍在当前页面生成文件，避免 Vite 发现延迟加载的依赖时刷新页面。
+    include: ['docx-preview', 'exceljs', 'html2canvas', 'jspdf', 'jszip'],
+  },
   resolve: {
     alias: [
       { find: /^@vue-office\/pdf$/, replacement: vueOfficeEntry('pdf', 'vue-office-pdf.mjs') },

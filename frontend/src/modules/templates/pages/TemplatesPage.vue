@@ -29,12 +29,12 @@ import {
 
 const { t, te, locale } = useI18n();
 const route = useRoute();
-const usage = computed(() => route.params.section === 'usage');
+const usage = computed(() => route.meta.templateUsage === true);
 const usageDetailId = computed(() => usage.value && typeof route.query.record === 'string' ? route.query.record : '');
 const usageDetail = computed(() => usageRecords.find(row => row.id === usageDetailId.value));
 
 function usageDetailLocation(id: string) {
-  return { name: 'templates', params: { section: 'usage' }, query: { record: id } };
+  return { name: 'template-usage', query: { record: id } };
 }
 const taskCenter = useTaskCenterStore();
 const userProfile = useUserProfileStore();
@@ -57,7 +57,7 @@ const discard = ref(false);
 
 /** 2026-11-16 用户裁决：5 个类型 tab 统一一套列 / 筛选 / 状态机 / 行操作 / 工具栏。 */
 type ViewMode = 'submitter' | 'approver';
-/** 审批中行的可见操作由工具栏视角切换控件决定，不按行的提交人字段判定。 */
+/** 审批中行的可见操作采用默认提交人视角，不按行的提交人字段判定。 */
 const viewMode = ref<ViewMode>('submitter');
 
 /* 时间口径：导出任务时间戳精确到秒，导入任务与文件名按客户端日历日期。 */
@@ -528,7 +528,7 @@ async function confirmImport() {
 }
 
 /* ---------------------------------------------- 状态机与行操作（2026-11-16 user decision）
-   5 个类型 tab 统一：5 态对应固定操作集；审批中的提交人 / 审批人视角由工具栏切换控件决定
+   5 个类型 tab 统一：5 态对应固定操作集；审批中的提交人 / 审批人视角采用默认提交人视角
    （提交人：详情 / 撤回 / 复制；审批人：详情 / 审批 / 复制）。
    超过两个动作时按 DESIGN.md · Row action overflow，前两个直显，其余收进 hover 触发的「…」下拉，
    删除项为 danger 语义色。 */
@@ -636,7 +636,12 @@ watch(active, () => {
     configSortDirection.value = '';
   }
 });
-watch(usage, () => { resetConfigFilters(); resetUsageFilters(); current.value = 1; });
+watch(usage, () => {
+  selected.value = undefined;
+  resetConfigFilters();
+  resetUsageFilters();
+  current.value = 1;
+});
 function open(row?: TemplateRecord, edit = true) {
   copying.value = false;
   const now = new Date();
@@ -741,9 +746,15 @@ onBeforeRouteUpdate(async () => {
       </section>
     </template>
     <template v-else-if="!selected">
+      <AppDetailHeader v-if="usage" ancestor-to="/templates/configuration" :ancestor-label="t('templates.filling')" :current-label="t('templates.usage')" />
       <!-- 筛选条件区：类型 tab 归入同一面板；字段名称在上、200px 控件在下，查询组紧跟最后字段 -->
       <form class="filter-panel app-filter-strip" @submit.prevent="usage ? applyUsageFilters() : applyConfigFilters()">
         <a-tabs v-if="!usage" v-model:active-key="active" class="template-tabs">
+          <template #extra>
+            <a-button html-type="button" type="text" @click="$router.push({ name: 'template-usage' })">
+              {{ t('templates.usage') }}
+            </a-button>
+          </template>
           <a-tab-pane v-for="type in types" :key="type" :title="t(`templates.${type}`)" />
         </a-tabs>
         <template v-if="usage">
@@ -868,10 +879,7 @@ onBeforeRouteUpdate(async () => {
           </div>
           <div class="list-toolbar__right">
             <template v-if="!usage">
-              <a-select v-model="viewMode" class="view-mode-select" :aria-label="t('templates.viewMode')">
-                <a-option value="submitter">{{ t('templates.submitterView') }}</a-option>
-                <a-option value="approver">{{ t('templates.approverView') }}</a-option>
-              </a-select>
+
             </template>
             <ColumnSettingsPopover
               v-if="usage"
@@ -1018,7 +1026,6 @@ onBeforeRouteUpdate(async () => {
       @confirm="confirmConfigExport"
     />
     <ConfirmDialog
-      plain-title
       :visible="Boolean(deleteTarget)"
       icon="warning"
       :title="t('templates.deleteTitle')"
@@ -1029,7 +1036,6 @@ onBeforeRouteUpdate(async () => {
       @confirm="confirmDelete"
     />
     <ConfirmDialog
-      plain-title
       :visible="Boolean(withdrawTarget)"
       icon="warning"
       :title="t('templates.withdrawTitle')"
@@ -1115,10 +1121,6 @@ h2 { margin: 0; font-size: var(--mt-ds-font-title); line-height: var(--mt-ds-lin
 .list-toolbar__left, .list-toolbar__right { display: flex; align-items: center; gap: 8px; min-width: 0; }
 /* flex: 0 0 32px 防止右上视角切换下拉把图标按钮挤窄（实测曾被压到 20.59px）。 */
 .templates-icon-button { display: inline-grid; flex: 0 0 32px; width: 32px; height: 32px; padding: 0; place-items: center; }
-/* 审批视角切换下拉：配置态 5 个 tab 都渲染，位于列设置图标左侧，不显示前置文字标签
-   （名称通过 aria-label 提供）。a-select 根节点不带 scoped data-v，宽度规则需用 :deep()。 */
-.list-toolbar__right :deep(.view-mode-select) { flex: 0 0 160px; width: 160px; }
-
 /* 导入弹窗：拖拽上传目标 + 模版下载命令 */
 .import-body { display: flex; flex-direction: column; gap: var(--mt-ds-space-3); }
 .import-body :deep(.arco-upload) { width: 100%; }

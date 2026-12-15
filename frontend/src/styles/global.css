@@ -78,6 +78,29 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   background-color: var(--color-fill-2);
   border-color: var(--app-control-border);
 }
+/* 禁用组件内文本色（2026-12-15 用户裁决，全局规则）：已有值的文本用 Text-1（黑），
+   只有占位提示语保持灰色（Text-3）。适用于输入、文本域、数字输入、选择器、
+   标签输入、日期选择器六类组件的禁用态；页面不得另写禁用文本色覆盖。
+   注意：Arco 给禁用 input 设了 -webkit-text-fill-color（渲染优先级高于 color，
+   Safari 兼容用途），必须一并覆盖，只改 color 视觉上仍是灰色。 */
+.arco-input-wrapper.arco-input-disabled .arco-input,
+.arco-textarea-wrapper.arco-textarea-disabled .arco-textarea,
+.arco-input-number.arco-input-number-disabled .arco-input,
+.arco-select-view.arco-select-view-disabled .arco-select-view-single,
+.arco-select-view.arco-select-view-disabled .arco-select-view-input,
+.arco-input-tag.arco-input-tag-disabled .arco-input-tag,
+.arco-picker.arco-picker-disabled .arco-picker-input input,
+.arco-picker.arco-picker-disabled .arco-picker-value {
+  color: var(--color-text-1);
+  -webkit-text-fill-color: var(--color-text-1);
+}
+.arco-input-wrapper.arco-input-disabled .arco-input::placeholder,
+.arco-textarea-wrapper.arco-textarea-disabled .arco-textarea::placeholder,
+.arco-select-view.arco-select-view-disabled .arco-select-view-input::placeholder,
+.arco-picker.arco-picker-disabled .arco-picker-input input::placeholder {
+  color: var(--color-text-3);
+  -webkit-text-fill-color: var(--color-text-3);
+}
 
 /* 校验错误态（2026-10-26 用户裁决）：可编辑控件只把 1px 描边换成危险色，表面始终白色，
    悬停/聚焦也一样。Arco 的底色来自 `.arco-form-item-status-error .arco-select-view:not(...)`

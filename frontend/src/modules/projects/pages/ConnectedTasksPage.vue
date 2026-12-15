@@ -10,9 +10,11 @@ import AppListToolbar from '../../../design/components/AppListToolbar.vue';
 import AppPagination from '../../../design/components/AppPagination.vue';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import ApiSession from '../../../shared/components/ApiSession.vue';
+import TaskExportDialog, { type TaskExportSource } from '../../task-execution/components/TaskExportDialog.vue';
+import type { ExportTemplateDocument } from '../../templates/data/exportTemplateDocs';
 import ConnectedField from '../../task-execution/components/ConnectedField.vue';
 import TaskInformationSection from '../../task-execution/components/TaskInformationSection.vue';
-import { ApiError,currentApiUser,request,kinds,type Kind,type TaskView,type TaskNode,type TemplateVersion } from '../../../shared/api/hmg';
+import { ApiError,currentApiUser,request,requestFile,kinds,type Kind,type TaskView,type TaskNode,type TemplateVersion } from '../../../shared/api/hmg';
 import { usePendingChanges } from '../../../shared/api/usePendingChanges';
 const { t }=useI18n(); const route=useRoute(); const router=useRouter();
 const tasks=ref<TaskView[]>([]); const versions=ref<TemplateVersion[]>([]); const task=ref<TaskView>();
@@ -42,6 +44,18 @@ const rows=computed(()=>tasks.value.flatMap(view=>{
  const nodes=scope.value==='MAIN'?[view.task.root]:scope.value==='SECTION'?view.task.root.children:view.task.root.children.flatMap(section=>section.children);
  return nodes.filter(node=>!kindFilter.value||node.kind===kindFilter.value).map(node=>({id:node.id,taskId:view.id,name:view.task.name,node,paused:paused(view,node)}));
 }).filter(row=>(!statusFilter.value || (row.paused?'PAUSED':row.node.state)===statusFilter.value)&&`${row.name} ${row.id} ${row.node.regulationId||''}`.toLowerCase().includes(applied.value.toLowerCase())));
+const exportModules: Record<Kind, TaskExportSource['module']> = {
+  VEHICLE: 'vehicle', TECHNICAL: 'technical', TESTING: 'testing', REPORT: 'reports', CERTIFICATE: 'certificates',
+};
+function exportSource(viewId: string, { id: nodeId, kind }: TaskNode): TaskExportSource {
+  const base = `/tasks/${encodeURIComponent(viewId)}/nodes/${encodeURIComponent(nodeId)}`;
+  return {
+    id: nodeId,
+    module: exportModules[kind!],
+    choices: () => request<ExportTemplateDocument[]>(`${base}/export-templates`),
+    generate: (templateId, format) => requestFile(`${base}/export`, { templateId, format }),
+  };
+}
 const executor=computed(()=>node.value?.executor===currentApiUser.value);
 const mayFill=computed(()=>!nodePaused.value&&executor.value&&node.value?.level==='SUBTASK'&&['ACTIVE','REJECTED'].includes(node.value.state));
 const mayConfigure=computed(()=>!nodePaused.value&&executor.value&&node.value?.level!=='SUBTASK'&&(node.value?.state==='PENDING'||node.value?.level==='MAIN'&&node.value?.state==='WITHDRAWN'));
@@ -129,14 +143,14 @@ function fieldErrors(id:string) { return errors.value.filter(error=>error.path==
     <template v-if="!creating">
       <form class="filter-panel" @submit.prevent="applied=keyword.trim();page=1"><a-select v-if="scope!=='MAIN'" v-model="statusFilter" :aria-label="t('connected.status')" :placeholder="t('sections.all')" allow-clear><a-option v-for="state in statusCodes" :key="state" :value="state">{{ state==='PAUSED'?t('taskPause.status'):t(`connected.states.${state}`) }}</a-option></a-select><div class="filter-field"><AppFieldLabel :text="t('connected.name')" for="api-task-search-input" context="filter" /><a-input id="api-task-search" :input-attrs="{id: 'api-task-search-input'}" v-model="keyword" class="app-filter-control" allow-clear /></div><a-button @click="keyword='';applied='';page=1">{{ t('connected.reset') }}</a-button><a-button type="primary" html-type="submit">{{ t('connected.search') }}</a-button></form>
       <section class="surface"><AppListToolbar :title="t('connected.tasks')"><template v-if="scope==='MAIN'" #actions><a-button type="primary" @click="creating=true">{{ t('connected.newTask') }}</a-button></template></AppListToolbar>
-        <a-table :data="rows.slice((page-1)*size,page*size)" row-key="id" :pagination="false" :bordered="false" :scroll="{x:750}"><template #columns><a-table-column :title="t('connected.name')" :width="240"><template #cell="{record}">{{ record.name }}</template></a-table-column><a-table-column :title="t('connected.status')" :width="120"><template #cell="{record}">{{ record.paused ? t('taskPause.status') : t(`connected.states.${record.node.state}`) }}<small v-if="record.paused" class="pause-reason">{{ t('taskPause.reason') }}</small></template></a-table-column><a-table-column :title="t('connected.actions')" :width="180"><template #cell="{record}"><a-button type="text" @click="router.push({path:`/projects/${record.taskId}`,query:{node:record.node.id}})">{{ t('sections.view') }}</a-button></template></a-table-column></template><template #empty><a-empty :description="t('connected.empty')" /></template></a-table>
+        <a-table :data="rows.slice((page-1)*size,page*size)" row-key="id" :pagination="false" :bordered="false" :scroll="{x:750}"><template #columns><a-table-column :title="t('connected.name')" :width="240"><template #cell="{record}">{{ record.name }}</template></a-table-column><a-table-column :title="t('connected.status')" :width="120"><template #cell="{record}">{{ record.paused ? t('taskPause.status') : t(`connected.states.${record.node.state}`) }}<small v-if="record.paused" class="pause-reason">{{ t('taskPause.reason') }}</small></template></a-table-column><a-table-column :title="t('connected.actions')" :width="180"><template #cell="{record}"><a-button type="text" @click="router.push({path:`/projects/${record.taskId}`,query:{node:record.node.id}})">{{ t('sections.view') }}</a-button><TaskExportDialog v-if="scope==='SUBTASK' && record.node.state==='COMPLETED'" :source="exportSource(record.taskId, record.node)" inline /></template></a-table-column></template><template #empty><a-empty :description="t('connected.empty')" /></template></a-table>
         <AppPagination v-model:current="page" v-model:page-size="size" :total="rows.length" />
       </section>
     </template>
     <section v-else class="surface"><div class="toolbar"><a-button @click="cancelCreate">{{ t('connected.back') }}</a-button><a-button type="primary" :loading="busy" @click="createTask">{{ t('connected.create') }}</a-button></div><AppFormLayout><a-form :model="{name,workflow,reviewer}" layout="vertical"><a-form-item required><template #label><AppFieldLabel :text="t('connected.name')" /></template><a-input v-model="name" :input-attrs="{'aria-label': t('connected.name')}" /></a-form-item><a-form-item required><template #label><AppFieldLabel :text="t('connected.workflow')" /></template><a-input v-model="workflow" :input-attrs="{'aria-label': t('connected.workflow')}" /></a-form-item><a-form-item required><template #label><AppFieldLabel :text="t('connected.reviewers')" /></template><a-input v-model="reviewer" :input-attrs="{'aria-label': t('connected.reviewers')}" /></a-form-item></a-form></AppFormLayout></section>
   </template>
   <section v-else-if="node" class="surface"><a-alert v-if="nodePaused" type="warning">{{ t('taskPause.notice') }} <router-link :to="`/projects/${task.id}`">{{ t('taskPause.parent') }}</router-link></a-alert>
-    <div class="toolbar"><a-button :disabled="busy" @click="router.push('/projects')">{{ t('connected.back') }}</a-button><a-button :disabled="busy||dirty" @click="load">{{ t('connected.refresh') }}</a-button></div>
+    <div class="toolbar"><a-button :disabled="busy" @click="router.push('/projects')">{{ t('connected.back') }}</a-button><a-button :disabled="busy||dirty" @click="load">{{ t('connected.refresh') }}</a-button><TaskExportDialog v-if="node.level==='SUBTASK' && node.state==='COMPLETED'" :source="exportSource(task.id, node)" /></div>
     <AppListToolbar :title="task.task.name" :summary="nodePaused ? t('taskPause.status') : t(`connected.states.${node.state}`)" />
     <nav class="node-navigation"><a-button :type="node.id===task.id?'primary':'secondary'" @click="selectNode(task.id)">{{ t('connected.main') }}</a-button><template v-for="section in task.task.root.children" :key="section.id"><a-button @click="selectNode(section.id)">{{ t(`connected.kinds.${section.kind}`) }}</a-button><a-button v-for="child in section.children" :key="child.id" @click="selectNode(child.id)">{{ child.regulationId||t('connected.kinds.VEHICLE') }} · {{ child.templateSnapshot?.name }}</a-button></template></nav>
     <TaskInformationSection v-if="scope==='SUBTASK'"><dl class="summary"><div><dt>{{ t('connected.executor') }}</dt><dd>{{ node.executor }}</dd></div><div><dt>{{ t('connected.reviewers') }}</dt><dd>{{ node.reviewers.join(' / ') }}</dd></div><div v-if="node.templateSnapshot"><dt>{{ t('connected.revision') }}</dt><dd>{{ node.templateSnapshot.name }} · {{ node.templateSnapshot.revision }}</dd></div></dl></TaskInformationSection>
@@ -155,7 +169,7 @@ function fieldErrors(id:string) { return errors.value.filter(error=>error.path==
   </section>
   </a-spin>
   <ConfirmDialog :visible="leave.visible.value" unsaved :title="t('connected.unsaved')" @update:visible="leave.finish(false)" @confirm="leave.finish(true)" />
-  <ConfirmDialog plain-title v-model:visible="withdrawVisible" :title="t('taskWithdrawal.confirm')" :ok-loading="busy" @confirm="action('withdraw')" />
+  <ConfirmDialog v-model:visible="withdrawVisible" :title="t('taskWithdrawal.confirm')" :ok-loading="busy" @confirm="action('withdraw')" />
   <a-modal :visible="!!confirmation" :title="t('connected.confirmAction')" :mask-closable="!busy" :esc-to-close="!busy" :closable="!busy" :ok-loading="busy" :on-before-ok="async()=>{if(confirmation)await action(confirmation);return false;}" @cancel="confirmation=undefined;opinion=''"><a-form :model="{opinion}" layout="vertical"><a-form-item :label="t('connected.opinion')" :required="confirmation==='reject'"><a-textarea v-model="opinion" :aria-label="t('connected.opinion')" /></a-form-item></a-form></a-modal>
 </section></ApiSession>
 </template>

@@ -217,7 +217,7 @@ defineExpose({ validate, submitMine, ready, overlayDirty, hasMineFields, mineSub
     <a-empty v-else :description="t('configurationMatrix.noFields')" />
     </div>
   </div>
-  <ConfirmDialog plain-title :visible="deleting!==undefined" :title="t('vehicleCollab.deleteTitle')" :description="t('vehicleCollab.deleteDescription')" @update:visible="deleting=undefined" @confirm="removeValueColumn()" />
+  <ConfirmDialog :visible="deleting!==undefined" :title="t('vehicleCollab.deleteTitle')" :description="t('vehicleCollab.deleteDescription')" @update:visible="deleting=undefined" @confirm="removeValueColumn()" />
 </template>
 <style scoped>
 .vehicle-values { min-width:0; display:flex; flex-direction:column; gap:var(--mt-ds-space-4); }

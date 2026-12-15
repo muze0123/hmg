@@ -405,7 +405,7 @@ async function confirmExport() {
       <AppPagination v-model:current="page" v-model:page-size="pageSize" :total="resultRows.length" />
     </section>
 
-    <ConfirmDialog plain-title :visible="!!withdrawId" :title="t('taskWithdrawal.confirm')" @update:visible="!$event && (withdrawId = '')" @confirm="confirmSectionWithdrawal" />
+    <ConfirmDialog :visible="!!withdrawId" :title="t('taskWithdrawal.confirm')" @update:visible="!$event && (withdrawId = '')" @confirm="confirmSectionWithdrawal" />
     <SectionExecutionDrawer v-if="executionOpen && executionRecord" :key="executionId" v-model:visible="executionOpen" :item="executionRecord" />
     <ConfirmDialog
       :visible="exportOpen"

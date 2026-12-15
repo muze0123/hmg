@@ -37,3 +37,10 @@
 ## 正式产物与自动归档
 
 hmg.task.completed.v1 事件包含固定审批结果及数据快照。产物服务按 aggregateId+version+产物类型去重生成。归档处理持久化 PENDING/GENERATING/ARCHIVING/COMPLETED/FAILED，所有必需产物生成后归档；通知失败不回滚已完成审批，交由 outbox 重试。HMG dev 已实现本地处理器与 stand-in 引用，最多 5 次线性退避；对外发布、真实文件服务和平台归档仍未实现。
+
+
+## 子项文档导出
+
+DOCX 导出模版按租户和填写模版版本存储。保存草稿置为 `DRAFT`。提交时须有通过校验的 DOCX 并指定一名租户内审批人，进入 `REVIEWING`。只有已审批通过的 `COMPLETED` 导出模版可用于绑定同一填写模版版本的已完成子项。开发环境使用租户内账号目录，生产环境模版写权限与审批人目录仍待平台接入。生成使用子项已保存的值，接口与内容类型见 `hmg-api.openapi.json`。
+
+开发环境可保存模版。生产环境沿用现有填写模版权限接入边界，平台权限未接通时拒绝写入。PDF 转换依赖服务端可执行的 LibreOffice。可通过 `HMG_EXPORT_SOFFICE` 配置转换程序，并通过 `HMG_EXPORT_FONTCONFIG_FILE` 指定转换进程的 Fontconfig 文件。部署环境需安装客户文档使用的字体和中文回退字体，再用业务样件验收。

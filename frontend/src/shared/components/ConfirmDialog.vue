@@ -26,8 +26,6 @@ const props = withDefaults(
     unsaved?: boolean;
     /** 状态图标语义：question 问号确认 / info 提示 / warning 告警 / success 成功 / danger 危险。 */
     icon?: IconKind;
-    /** 标题不加粗（2026-11-24 用户裁决）：撤回类二次确认弹窗标题用常规字重（400）。 */
-    plainTitle?: boolean;
     title: string;
     /** 副标题：单段文本或多行文本（多行逐行渲染、统一左对齐）。 */
     description?: string | string[];
@@ -44,7 +42,6 @@ const props = withDefaults(
   }>(),
   {
     icon: 'question',
-    plainTitle: false,
     unsaved: false,
     description: '',
     single: false,
@@ -116,7 +113,7 @@ function onCancel() {
         :class="`app-confirm-icon-${icon}`"
       /></span>
       <div class="app-confirm-copy">
-        <p :id="titleId" class="app-confirm-title" :class="{ 'app-confirm-title-plain': plainTitle }">{{ unsaved ? t('designSystem.unsaved') : title }}</p>
+        <p :id="titleId" class="app-confirm-title">{{ unsaved ? t('designSystem.unsaved') : title }}</p>
         <p v-for="(line, index) in descriptionLines" :key="index" class="app-confirm-desc">{{ line }}</p>
       </div>
     </div>
@@ -144,11 +141,12 @@ function onCancel() {
 .app-confirm-icon-success { color: rgb(var(--success-6)); }
 .app-confirm-icon-danger { color: rgb(var(--danger-6)); }
 .app-confirm-copy { min-width: 0; }
-.mt-confirm-close { position: absolute; top: var(--mt-ds-space-2); right: var(--mt-ds-space-2); padding: 0; width: var(--mt-ds-control-height); height: var(--mt-ds-control-height); color: var(--mt-ds-text-secondary); }
+.mt-confirm-close { position: absolute; top: var(--mt-ds-space-2); right: var(--mt-ds-space-5); padding: 0; width: var(--mt-ds-control-height); height: var(--mt-ds-control-height); color: var(--mt-ds-text-secondary); }
+/* 标题常规字重（2026-12-03 用户裁决，全局统一）：删除 / 撤回 / 作废 / 导出等所有二次确认弹窗标题均不加粗；字号 16px、行高 24px 不变。 */
 .app-confirm-title {
   margin: 0;
   font-size: var(--mt-ds-font-title);
-  font-weight: var(--mt-ds-weight-title);
+  font-weight: var(--mt-ds-weight-body);
   line-height: var(--mt-ds-line-title);
   color: var(--color-text-1);
   overflow-wrap: anywhere;
@@ -167,8 +165,6 @@ function onCancel() {
 /* unsaved 变体的主行间距不再放宽：间距统一 10px（2026-11-24）。 */
 /* 取消按钮加粗：确认类（非 info）弹窗的取消文本 600。 */
 .app-confirm-cancel-strong { font-weight: var(--mt-ds-weight-title); }
-/* 撤回类弹窗标题不加粗（2026-11-24）：常规字重 400，尺寸与行高不变。 */
-.app-confirm-title-plain { font-weight: var(--mt-ds-weight-body); }
 </style>
 
 <style>

@@ -63,6 +63,96 @@ class TaskApiTest {
   assertThat(task.at("/task/root/state").asText()).isEqualTo("COMPLETED");
   assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM outbox_event WHERE aggregate_id=?",Integer.class,id)).isEqualTo(1);
  }
+ @Test void exportsCompletedSubtaskWithSavedWordTemplate() throws Exception {
+  var task = create(UUID.randomUUID().toString());
+  String id = task.get("id").asText();
+  String prefix = "/api/v1/tasks/" + id + "/nodes/";
+  task = send(prefix + id + "/configure", """
+   {"version":0,"children":[{"kind":"TECHNICAL","executor":"a.executor","reviewers":["a.reviewer"]}]}
+   """, "a.executor");
+  String section = task.at("/task/root/children/0/id").asText();
+  task = send(prefix + section + "/configure",
+   "{\"version\":" + task.get("version") + ",\"children\":[{\"kind\":\"TECHNICAL\",\"regulationId\":\"R1\",\"templateVersionId\":\"T-v1\",\"executor\":\"a.executor\",\"reviewers\":[\"a.reviewer\"]}]}", "a.executor");
+  String subtask = prefix + task.at("/task/root/children/0/children/0/id").asText();
+  mvc.perform(get(subtask + "/export-templates").header("Authorization", auth("a.executor"))).andExpect(status().isConflict());
+
+  var invalid = new org.springframework.mock.web.MockMultipartFile("document", "unknown.docx", "application/octet-stream", word("{{unknown}}"));
+  mvc.perform(multipart("/api/v1/export-templates").file(invalid).param("name", "Invalid").param("versionId", "T-v1")
+   .header("Authorization", auth("a.executor"))).andExpect(status().isUnprocessableEntity());
+
+  var upload = new org.springframework.mock.web.MockMultipartFile("document", "marked.docx", "application/octet-stream", word("Mass: {{mass}}"));
+  byte[] metadata = mvc.perform(multipart("/api/v1/export-templates").file(upload).param("name", "Regulation form")
+   .param("versionId", "T-v1").param("reviewer", "a.reviewer").param("submit", "false")
+   .header("Authorization", auth("a.executor")))
+   .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("DRAFT"))
+   .andExpect(jsonPath("$.reviewer").value("a.reviewer")).andExpect(jsonPath("$.history[0].action").value("draft"))
+   .andReturn().getResponse().getContentAsByteArray();
+  String templateId = json.readTree(metadata).get("id").asText();
+  mvc.perform(get("/api/v1/export-templates").header("Authorization", auth("b.executor")))
+   .andExpect(status().isOk()).andExpect(content().json("[]"));
+
+  task = send(subtask + "/actions/save", "{\"version\":" + task.get("version") + ",\"values\":{\"mass\":123}}", "a.executor");
+  task = send(subtask + "/actions/submit", "{\"version\":" + task.get("version") + "}", "a.executor");
+  send(subtask + "/actions/approve", "{\"version\":" + task.get("version") + "}", "a.reviewer");
+  mvc.perform(get(subtask + "/export-templates").header("Authorization", auth("a.executor")))
+   .andExpect(status().isOk()).andExpect(content().json("[]"));
+  String templatePath = "/api/v1/export-templates/" + templateId;
+  mvc.perform(multipart("/api/v1/export-templates").param("name", " regulation FORM ").param("versionId", "T-v1")
+   .header("Authorization", auth("a.executor"))).andExpect(status().isConflict());
+  mvc.perform(multipart("/api/v1/export-templates").param("id", templateId).param("name", "Regulation form")
+   .param("reviewer", "a.reviewer").param("versionId", "T-v1").header("Authorization", auth("a.executor")))
+   .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("REVIEWING"));
+  mvc.perform(get(subtask + "/export-templates").header("Authorization", auth("a.executor")))
+   .andExpect(status().isOk()).andExpect(content().json("[]"));
+  mvc.perform(post(templatePath + "/actions").header("Authorization", auth("a.executor"))
+   .contentType(MediaType.APPLICATION_JSON).content("{\"action\":\"approve\"}")).andExpect(status().isForbidden());
+  mvc.perform(post(subtask + "/export").header("Authorization", auth("a.executor"))
+   .contentType(MediaType.APPLICATION_JSON).content("{\"templateId\":\"" + templateId + "\",\"format\":\"docx\"}"))
+   .andExpect(status().isConflict());
+  var rejected = send(templatePath + "/actions", "{\"action\":\"reject\",\"opinion\":\"Revise the template\"}", "a.reviewer");
+  assertThat(rejected.get("status").asText()).isEqualTo("REJECTED");
+  mvc.perform(multipart("/api/v1/export-templates").param("id", templateId).param("name", "Regulation form")
+   .param("removeDocument", "true").param("versionId", "T-v1").header("Authorization", auth("a.executor")))
+   .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("DRAFT")).andExpect(jsonPath("$.fileName").isEmpty());
+  mvc.perform(get(templatePath + "/document").header("Authorization", auth("a.executor"))).andExpect(status().isNotFound());
+  mvc.perform(multipart("/api/v1/export-templates").param("id", templateId).param("name", "Regulation form")
+   .param("reviewer", "a.reviewer").param("versionId", "T-v1").header("Authorization", auth("a.executor")))
+   .andExpect(status().isConflict());
+  mvc.perform(multipart("/api/v1/export-templates").file(upload).param("id", templateId).param("name", "Regulation form")
+   .param("reviewer", "a.reviewer").param("versionId", "T-v1").header("Authorization", auth("a.executor")))
+   .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("REVIEWING"));
+  var withdrawn = send(templatePath + "/actions", "{\"action\":\"withdraw\"}", "a.executor");
+  assertThat(withdrawn.get("status").asText()).isEqualTo("WITHDRAWN");
+  mvc.perform(multipart("/api/v1/export-templates").param("id", templateId).param("name", "Regulation form")
+   .param("reviewer", "a.reviewer").param("versionId", "T-v1").header("Authorization", auth("a.executor")))
+   .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("REVIEWING"));
+  var approved = send(templatePath + "/actions", "{\"action\":\"approve\"}", "a.reviewer");
+  assertThat(approved.get("status").asText()).isEqualTo("COMPLETED");
+  assertThat(approved.get("updatedBy").asText()).isEqualTo("a.reviewer");
+  var history = approved.get("history");
+  assertThat(history.get(history.size() - 1).get("action").asText()).isEqualTo("approve");
+  assertThat(history.get(history.size() - 1).get("actor").asText()).isEqualTo("a.reviewer");
+  mvc.perform(get(subtask + "/export-templates").header("Authorization", auth("a.executor")))
+   .andExpect(status().isOk()).andExpect(jsonPath("$[?(@.id == '" + templateId + "')]").exists());
+  var output = mvc.perform(post(subtask + "/export").header("Authorization", auth("a.executor"))
+   .contentType(MediaType.APPLICATION_JSON).content("{\"templateId\":\"" + templateId + "\",\"format\":\"docx\"}"))
+   .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+  try (var result = new org.apache.poi.xwpf.usermodel.XWPFDocument(new java.io.ByteArrayInputStream(output))) {
+   assertThat(result.getParagraphs().getFirst().getText()).isEqualTo("Mass: 123");
+  }
+  mvc.perform(delete(templatePath).header("Authorization", auth("a.executor"))).andExpect(status().isNoContent());
+  mvc.perform(get(subtask + "/export-templates").header("Authorization", auth("a.executor")))
+   .andExpect(status().isOk()).andExpect(content().json("[]"));
+ }
+
+ private byte[] word(String value) throws Exception {
+  try (var doc = new org.apache.poi.xwpf.usermodel.XWPFDocument(); var output = new java.io.ByteArrayOutputStream()) {
+   doc.createParagraph().createRun().setText(value);
+   doc.write(output);
+   return output.toByteArray();
+  }
+ }
+
  @Test void rejectsUnauthenticatedCalls() throws Exception { mvc.perform(get("/api/v1/tasks/unknown")).andExpect(status().isUnauthorized()); }
  @Test void rejectsDuplicateSectionsAndStaleVersion() throws Exception {
   var task=create(UUID.randomUUID().toString()); String id=task.get("id").asText();

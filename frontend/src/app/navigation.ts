@@ -44,7 +44,10 @@ export const navigationItems: NavigationItem[] = [
     { name: 'certificates', path: '/tasks/certificates', labelKey: 'cert.title' },
   ] },
   { name: 'archive', path: '/archive', labelKey: 'archive.title', icon: IconArchive },
-  { name: 'templates', path: '/templates', labelKey: 'templates.title', icon: IconLayout, children: [{ name: 'template-config', path: '/templates/configuration', labelKey: 'templates.config' }, { name: 'template-usage', path: '/templates/usage', labelKey: 'templates.usage' }] },
+  { name: 'templates', path: '/templates', labelKey: 'templates.title', icon: IconLayout, children: [
+    { name: 'template-config', path: '/templates/configuration', labelKey: 'templates.filling' },
+    { name: 'export-templates', path: '/templates/export', labelKey: 'templateExport.title' },
+  ] },
   { name: 'certificate-library', path: '/certificate-library', labelKey: 'certificateLibrary.title', icon: IconFile },
   { name: 'tags', path: '/tags', labelKey: 'tags.title', icon: IconTags },
 ];

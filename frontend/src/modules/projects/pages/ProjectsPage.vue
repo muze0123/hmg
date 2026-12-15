@@ -130,14 +130,20 @@ const visibleFilterKeys = computed<FilterKey[]>(() => filterSettings.value.filte
 const filterSettingsItems = computed<ColumnSettingsItem[]>(() => filterSettings.value.map((setting) => ({ ...setting, label: t(`projects.${setting.key}`) })));
 const defaultFilterItems = computed<ColumnSettingsItem[]>(() => defaultFilterSettings.map((setting) => ({ ...setting, label: t(`projects.${setting.key}`) })));
 
-const SELECT_FIELDS = new Set<FilterKey>(['type', 'priority', 'status', 'owner', 'creator', 'updater']);
+const SELECT_FIELDS = new Set<FilterKey>(['type', 'brand', 'series', 'model', 'priority', 'status', 'owner', 'creator', 'updater']);
 const DATE_FIELDS = new Set<FilterKey>(['createdAt', 'deadline', 'actualEnd', 'updatedAt']);
 const PERSON_OPTIONS = computed(() => Array.from(new Set(projects.value.flatMap((p) => [p.creator, p.updater, p.owner]))).sort());
+/* 品牌 / 车系 / 车型：从列表数据去重取值，下拉选择并支持输入关键词搜索过滤选项 */
+const VEHICLE_FIELDS = new Set<FilterKey>(['brand', 'series', 'model']);
+function vehicleOptions(key: FilterKey): string[] {
+  return Array.from(new Set(projects.value.map((p) => p[key]).filter(Boolean))).sort();
+}
 function filterOptions(key: FilterKey): readonly string[] {
   if (key === 'type') return TASK_CODES;
   if (key === 'priority') return PRIORITY_CODES;
   if (key === 'status') return STATUS_CODES;
   if (key === 'owner' || key === 'creator' || key === 'updater') return PERSON_OPTIONS.value;
+  if (VEHICLE_FIELDS.has(key)) return vehicleOptions(key);
   return [];
 }
 function filterOptionLabel(key: FilterKey, value: string): string {
@@ -297,6 +303,7 @@ const detailFields = computed<[string, string][]>(() => {
         class="app-filter-control"
         :placeholder="t('projects.all')"
         :aria-label="t(`projects.${key}`)"
+        :allow-search="VEHICLE_FIELDS.has(key)"
         allow-clear
       >
         <a-option v-for="value in filterOptions(key)" :key="value" :value="value">{{ filterOptionLabel(key, value) }}</a-option>
@@ -398,7 +405,7 @@ const detailFields = computed<[string, string][]>(() => {
 
 <a-empty v-else-if="showDetail && !found" :description="t('projects.missing')" />
 
-<ConfirmDialog plain-title v-model:visible="withdrawalVisible" :title="t('taskWithdrawal.confirm')" :description="t('taskWithdrawal.description', { name: withdrawalRecord?.name || '' })" :ok-text="t('taskWithdrawal.action')" @confirm="confirmWithdrawal" />
+<ConfirmDialog v-model:visible="withdrawalVisible" :title="t('taskWithdrawal.confirm')" :description="t('taskWithdrawal.description', { name: withdrawalRecord?.name || '' })" :ok-text="t('taskWithdrawal.action')" @confirm="confirmWithdrawal" />
 <TaskExecutionDrawer v-if="executionOpen" v-model:visible="executionOpen" :task-id="executingId" />
 <TaskCreateDrawer
   v-model:visible="drawerOpen"

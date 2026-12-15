@@ -19,7 +19,7 @@ import { testTasks } from '../../testing/data/testing';
 import { technicalTasks } from '../../technical/data/technical';
 import { libraryRecords as rows, libraryPerspective as perspective, LIBRARY_STATUSES, appendLibraryEvent, libraryTimeline, type LibraryRecord, type LibraryEntry, type LibraryStatus } from '../data/records';
 import type { CertificateEntry } from '../../certificates/data/certificates';
-const { t, locale } = useI18n();
+const { t, te, locale } = useI18n();
 const taskCenter = useTaskCenterStore();
 const route = useRoute(); const router = useRouter(); const base = '/certificate-library';
 const emptyFilters = () => ({ number: '', name: '', project: '', taskName: '', regulation: '', regulationName: '', issuer: '', agency: '', issued: '', expires: '', status: '' });
@@ -114,7 +114,7 @@ function runAction(action: RowAction, row: LibraryRecord) {
       row.status = 'withdrawn';
       appendLibraryEvent(row, 'withdraw', MOCK_CURRENT_USER.name);
       Message.success(label('withdrawn'));
-    }, false, true);
+    });
     return;
   }
   void router.push(action === 'detail' ? `${base}/${row.id}` : `${base}/${row.id}/${action}`);
@@ -125,6 +125,9 @@ const reviewing = computed(() => route.params.mode === 'review' && current.value
 const errors = ref<string[]>([]);
 const draft = ref<LibraryRecord>(); const snapshot = ref(''); const busy = ref(false);
 const selectedProject = computed(() => projects.value.find(p => p.id === draft.value?.project));
+// 新增证书的关联任务候选：只列已有品牌/车系/车型参数的项目（2026-12-15 用户裁决——
+// 选中后基础信息须显示这些参数；mock 中 pending/submitting 项目参数为空，不具备出证条件）。
+const certifiableProjects = computed(() => projects.value.filter(p => p.brand || p.series || p.model));
 const viewTitle = computed(() => label(reviewing.value ? 'review' : editing.value ? route.params.id === 'new' ? 'new' : 'edit' : 'detailTitle'));
 const timeline = computed(() => draft.value ? libraryTimeline(draft.value) : []);
 const priorityRoles = { urgent: 'danger', high: 'warning', medium: 'info', low: 'neutral' } as const;
@@ -166,8 +169,8 @@ watch(() => route.fullPath, () => {
   draft.value = row ? { ...row, entries: row.entries.map(e => ({ ...e, name: e.name ?? row.name })), history: [...row.history], events: row.events?.map(event => ({ ...event })) } : route.params.id === 'new' ? { id: `CL-${Date.now()}`, name: '', project: '', status: 'submitting', entries: [], history: [], events: [] } : undefined;
   errors.value = []; snapshot.value = state();
 }, { immediate: true });
-const confirm = ref(false); const confirmTitle = ref(''); const unsaved = ref(false); const confirmPlain = ref(false); let pending: () => void = () => {};
-function ask(title: string, callback: () => void, dirty = false, plain = false) { confirmTitle.value = title; pending = callback; unsaved.value = dirty; confirmPlain.value = plain; confirm.value = true; }
+const confirm = ref(false); const confirmTitle = ref(''); const unsaved = ref(false); let pending: () => void = () => {};
+function ask(title: string, callback: () => void, dirty = false) { confirmTitle.value = title; pending = callback; unsaved.value = dirty; confirm.value = true; }
 function guard() { if (state() === snapshot.value) return true; return new Promise<boolean>(resolve => { ask(label('leave'), () => resolve(true), true); const stop = watch(confirm, value => { if (!value) { resolve(false); stop(); } }); }); }
 onBeforeRouteLeave(guard); onBeforeRouteUpdate(guard);
 function selectProject() {
@@ -219,7 +222,7 @@ function download(entry: CertificateEntry) {
   // 下载走导入导出能力：登记到「导入导出-下载任务」，成功提示后打开任务抽屉（对齐各业务模块导出契约）。
   const now = new Date();
   const fileUrl = URL.createObjectURL(entry.file);
-  taskCenter.addDownloadTask({ id: `certificate-${now.getTime()}`, module: 'certificates', fileStamp: now.toISOString().replace(/\D/g, '').slice(0, 14), operator: MOCK_CURRENT_USER.name, time: now.toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }), status: 'success', progress: 100, fileUrl, fileName: entry.file.name });
+  taskCenter.addDownloadTask({ id: `certificate-${now.getTime()}`, module: 'certificateLibrary', fileStamp: now.toISOString().replace(/\D/g, '').slice(0, 14), operator: MOCK_CURRENT_USER.name, time: now.toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }), status: 'success', progress: 100, fileUrl, fileName: entry.file.name });
   Message.success(t('sections.exportCreated'));
   taskCenter.open('download');
 }
@@ -237,11 +240,13 @@ function previewFile(entry: CertificateEntry) {
 function closePreview() { previewOpen.value = false; previewUrl.value = ''; previewName.value = ''; previewFailed.value = false; if (previewObjectUrl) { URL.revokeObjectURL(previewObjectUrl); previewObjectUrl = ''; } }
 function onPreviewError() { previewFailed.value = true; }
 onBeforeUnmount(closePreview);
-function remove(row: LibraryRecord) { ask(label('deleteConfirm'), () => { rows.value = rows.value.filter(r => r.id !== row.id); page.value = Math.min(page.value, Math.max(1, Math.ceil(results.value.length / pageSize.value))); snapshot.value = state(); Message.success(label('deleted')); if (route.params.id) void router.push(base); }, false, true); }
+function remove(row: LibraryRecord) { ask(label('deleteConfirm'), () => { rows.value = rows.value.filter(r => r.id !== row.id); page.value = Math.min(page.value, Math.max(1, Math.ceil(results.value.length / pageSize.value))); snapshot.value = state(); Message.success(label('deleted')); if (route.params.id) void router.push(base); }); }
 // 审批弹窗：驳回理由必填、审批意见选填，均限 200 字；确认后在弹窗内校验，成功后返回列表。
 const approval = ref<'completed' | 'rejected'>(); const approvalOpinion = ref(''); const approvalError = ref(false);
 const approvalLabel = computed(() => t(approval.value === 'completed' ? 'certificateLibrary.opinion' : 'vehicleApproval.reason'));
 function openApproval(result: 'completed' | 'rejected') { if (!reviewing.value || busy.value) return; approval.value = result; approvalOpinion.value = ''; approvalError.value = false; requestAnimationFrame(() => document.getElementById('certificate-approval-textarea')?.focus()); }
+// 查看任务详情：新标签页打开任务详情路由（2026-12-15 用户裁决），不离开当前证书编辑上下文。
+function openProjectDetail() { if (!draft.value?.project) return; const url = router.resolve(`/projects/${draft.value.project}`).href; window.open(url, '_blank', 'noopener'); }
 function closeApproval() { if (busy.value) return; approval.value = undefined; approvalOpinion.value = ''; approvalError.value = false; }
 function confirmApproval() {
   if (!approval.value || !reviewing.value || !current.value || busy.value) return;
@@ -303,8 +308,9 @@ async function confirmImport() {
     const workbook = new ExcelJS.Workbook(); await workbook.xlsx.load(await file.arrayBuffer()); const sheet = workbook.worksheets[0];
     if (!sheet || transferKeys.some((key, i) => sheet.getRow(1).getCell(i + 1).text.replace(/\s*\*$/, '') !== key)) throw new Error();
     // 部分成功语义：逐行校验，失败行不阻塞成功行；错误行进入错误数据工作簿。
+    // 错误说明列（2026-12-04 用户裁决）：放首列、红字展示，不输出行号列。
     const additions = new Map<string, LibraryRecord>(); const numbers = new Set(rows.value.flatMap(r => r.entries.map(e => e.number)));
-    const errorRows: (string | number)[][] = [transferKeys.concat()];
+    const errorRows: (string | number)[][] = [[label('errorColumn'), ...transferKeys]];
     let total = 0; let failed = 0;
     const conflict = new Map<string, LibraryRecord>();
     sheet.eachRow((line, index) => {
@@ -313,7 +319,7 @@ async function confirmImport() {
       const rowValues = transferKeys.map(key => values[key]);
       total += 1;
       const reason = importRowError(values, numbers) || (additions.get(values.id) && (additions.get(values.id)!.project !== values.project || additions.get(values.id)!.name !== values.name || additions.get(values.id)!.status !== values.status) ? 'conflict' : '') || (conflict.has(values.regulation) ? 'regulation-duplicate' : '');
-      if (reason) { failed += 1; errorRows.push([...rowValues, reason]); return; }
+      if (reason) { failed += 1; errorRows.push([errorReasonText(reason), ...rowValues]); return; }
       let row = additions.get(values.id);
       if (!row) { row = { id: values.id, name: values.name, project: values.project, status: values.status as LibraryStatus, entries: [], history: [], events: [] }; appendLibraryEvent(row, 'import', MOCK_CURRENT_USER.name); additions.set(values.id, row); }
       row.entries.push({ regulation: values.regulation, number: values.number, issuer: values.issuer, agency: values.agency, issued: values.issued, expires: values.expires, file: null });
@@ -324,7 +330,7 @@ async function confirmImport() {
     const now = new Date();
     const errorBlob = failed ? await makeErrorWorkbook(errorRows) : undefined;
     taskCenter.addImportTask({
-      id: `imp-${now.getTime()}`, module: 'certificates', fileStamp: `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`,
+      id: `imp-${now.getTime()}`, module: 'certificateLibrary', fileStamp: `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`,
       operator: MOCK_CURRENT_USER.name, time: clockText(now), status: 'processing', progress: 80, total, ok: total - failed, fail: failed,
       errorUrl: errorBlob ? URL.createObjectURL(errorBlob) : undefined, errorName: failed ? `${label('exportFile')}_导入错误数据_${now.toISOString().slice(0, 10)}_${stampText(now).slice(8)}.xlsx` : undefined,
     });
@@ -336,7 +342,18 @@ async function confirmImport() {
 async function makeErrorWorkbook(errorRows: (string | number)[][]): Promise<Blob> {
   const workbook = new ExcelJS.Workbook(); const sheet = workbook.addWorksheet('Errors');
   for (const row of errorRows) sheet.addRow(row);
+  // 错误说明在首列：表头加粗，数据行红字（2026-12-04 用户裁决）。
+  const last = sheet.rowCount;
+  for (let r = 1; r <= last; r += 1) {
+    if (r === 1) { sheet.getRow(r).getCell(1).font = { bold: true }; continue; }
+    sheet.getRow(r).getCell(1).font = { color: { argb: 'FFFF0000' } };
+  }
   return new Blob([await workbook.xlsx.writeBuffer() as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+/** 错误原因码 → 当前语言文案；未知码原样输出兜底。 */
+function errorReasonText(code: string): string {
+  const key = `certificateLibrary.errorReasons.${code}`;
+  return te(key) ? t(key) : code;
 }
 function requestExport() {
   if (exporting.value) return;
@@ -353,7 +370,7 @@ async function confirmExport() {
     const blob = new Blob([await workbook.xlsx.writeBuffer() as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     const now = new Date();
     taskCenter.addDownloadTask({
-      id: `certificate-${now.getTime()}`, module: 'certificates', fileStamp: stampText(now), operator: MOCK_CURRENT_USER.name,
+      id: `certificate-${now.getTime()}`, module: 'certificateLibrary', fileStamp: stampText(now), operator: MOCK_CURRENT_USER.name,
       time: clockText(now), status: 'processing', progress: 92, fileUrl: URL.createObjectURL(blob), fileName: `${label('exportFile')}_${now.toISOString().slice(0, 10)}.xlsx`,
     });
     exportOpen.value = false;
@@ -386,7 +403,7 @@ async function confirmExport() {
         <div class="list-toolbar">
           <div class="toolbar-actions"><a-button type="primary" @click="router.push(`${base}/new`)"><template #icon><IconPlus /></template>{{ label('new') }}</a-button><a-button class="app-btn-neutral" @click="openImport"><template #icon><IconUpload /></template>{{ label('import') }}</a-button><a-button class="app-btn-neutral" @click="requestExport"><template #icon><IconDownload /></template>{{ label('export') }}</a-button></div>
           <div class="toolbar-actions toolbar-settings">
-            <a-select v-model="perspective" class="perspective-select" :aria-label="label('perspective')"><a-option value="submitter">{{ label('submitterView') }}</a-option><a-option value="approver">{{ label('approverView') }}</a-option></a-select>
+
             <ColumnSettingsPopover v-model:visible="columnsOpen" :items="columnItems" :default-items="defaultColumnItems" :title="label('columnSettings')" :list-aria-label="label('columnSettings')" :show-label="label('show')" :restore-label="label('restore')" @change="changeColumns">
               <a-tooltip :content="label('columnSettings')"><a-button class="app-btn-neutral settings-trigger" :aria-label="label('columnSettings')" :title="label('columnSettings')"><IconSettings /></a-button></a-tooltip>
             </ColumnSettingsPopover>
@@ -417,7 +434,7 @@ async function confirmExport() {
         <section class="detail-block editor" :aria-label="label('base')">
           <header class="block-header">
             <h2>{{ label('base') }}</h2>
-            <a-button v-if="selectedProject" class="app-btn-neutral" @click="router.push(`/projects/${draft.project}`)">{{ label('projectDetail') }}</a-button>
+            <a-button v-if="selectedProject" class="app-btn-neutral" @click="openProjectDetail">{{ label('projectDetail') }}</a-button>
           </header>
           <dl v-if="!editing" class="app-detail-list certificate-facts">
             <div v-for="field in basicFields" :key="field.key" class="app-detail-row">
@@ -429,12 +446,12 @@ async function confirmExport() {
             <a-form :model="draft" layout="vertical" class="certificate-entry">
               <a-form-item required>
                 <template #label><AppFieldLabel as="label" for="certificate-project" :text="label('relatedTask')" colon /></template>
-                <a-select id="certificate-project" v-model="draft.project" allow-clear allow-search :placeholder="t('templateEditor.selectHint', { field: label('relatedTask') })" :aria-label="label('relatedTask')" @change="selectProject"><a-option v-for="p in projects" :key="p.id" :value="p.id">{{ p.id }} · {{ p.name }}</a-option></a-select>
+                <a-select id="certificate-project" v-model="draft.project" allow-clear allow-search :placeholder="t('templateEditor.selectHint', { field: label('relatedTask') })" :aria-label="label('relatedTask')" @change="selectProject"><a-option v-for="p in certifiableProjects" :key="p.id" :value="p.id">{{ p.id }} · {{ p.name }}</a-option></a-select>
               </a-form-item>
               <template v-if="selectedProject">
                 <a-form-item v-for="key in taskInfoKeys" :key="key">
                   <template #label><AppFieldLabel as="label" :for="`certificate-task-${key}`" :text="t(`projects.${key}`)" colon /></template>
-                  <a-input :id="`certificate-task-${key}`" :model-value="key === 'priority' ? t(`projects.${selectedProject.priority}`) : selectedProject[key]" disabled :input-attrs="{ 'aria-label': t(`projects.${key}`) }" />
+                  <a-input :id="`certificate-task-${key}`" :model-value="key === 'priority' ? t(`projects.${selectedProject.priority}`) : selectedProject[key] || '—'" disabled :input-attrs="{ 'aria-label': t(`projects.${key}`) }" />
                 </a-form-item>
               </template>
             </a-form>
@@ -511,7 +528,7 @@ async function confirmExport() {
       </a-form>
       <template #footer><a-space><a-button class="app-btn-neutral" :disabled="busy" @click="closeApproval">{{ label('cancel') }}</a-button><a-button type="primary" :loading="busy" @click="confirmApproval">{{ t('designSystem.confirm') }}</a-button></a-space></template>
     </a-modal>
-    <ConfirmDialog v-model:visible="confirm" :title="confirmTitle" :unsaved="unsaved" :plain-title="confirmPlain" @confirm="pending(); confirm = false" />
+    <ConfirmDialog v-model:visible="confirm" :title="confirmTitle" :unsaved="unsaved" @confirm="pending(); confirm = false" />
     <!-- 批量导入抽屉（DESIGN.md · Batch import baseline）：虚线上传目标 + 注意事项编号块 + 预生成模版，固定 取消/导入 footer。 -->
     <a-drawer :visible="importOpen" :title="t('templateImport.title')" :width="560" :mask-closable="!importing" :esc-to-close="!importing" :closable="!importing" class="certificate-import-drawer" @cancel="!importing && (importOpen = false)">
       <div class="certificate-import-block">
@@ -549,7 +566,6 @@ async function confirmExport() {
 .list-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--mt-ds-space-3); margin-bottom: var(--mt-ds-space-4); }
 .toolbar-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--mt-ds-space-2); min-width: 0; }
 .toolbar-settings { margin-left: auto; flex-wrap: nowrap; }
-.toolbar-settings :deep(.perspective-select) { flex: 0 0 180px; width: 180px; }
 .settings-trigger { display: inline-grid; width: 32px; height: 32px; padding: 0; place-items: center; }
 .row-actions { display: flex; align-items: center; gap: var(--mt-ds-space-3); white-space: nowrap; }
 .row-action, .identity-link { padding: 0; border: 0; background: transparent; color: var(--app-color-primary); font: inherit; font-weight: var(--mt-ds-weight-body); cursor: pointer; }

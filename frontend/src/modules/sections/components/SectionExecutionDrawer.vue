@@ -16,13 +16,40 @@ const visible = defineModel<boolean>('visible');
 const emit = defineEmits<{ saved: [] }>();
 const { t } = useI18n();
 const blank = (): SectionEntry => ({ id: crypto.randomUUID(), law: '', template: '', externalReview: undefined, approval: 'pending' });
-const rows = ref<SectionEntry[]>(props.item.entries?.length ? props.item.entries.map(row => ({ ...row })) : [blank()]);
+/**
+ * 法规来源按任务类型区分（2026-12-15 用户裁决）：
+ * - 技术资料：法规编号由执行人手动选择，一个法规可对应多个技术资料模版。
+ * - 测试记录 / 报告 / 证书：法规编号不可手选，随所选模版「引用技术资料」带出：
+ *   law = templateRecords[所选模版].refTechnical → templateRecords[技术资料模版].regulation。
+ *   模版自身的 regulation 是这条引用链的派生结果，此处仍沿引用链取值，与模版管理编辑器保持同一口径。
+ * 车型配置不进入本抽屉（列表层直接按主任务绑定模版落库），因此这里只区分 technical 与非 technical。
+ */
+const lawFromTemplate = computed(() => props.item.type !== 'technical');
+const templates = computed(() => templateRecords.value.filter(row => row.type === taskCode(props.item.type) && row.status === 'completed'));
+const lawOfTemplate = (templateId: string): string => {
+  const template = templateRecords.value.find(row => row.id === templateId);
+  if (!template?.refTechnical) return '';
+  // 唯一来源：引用技术资料模版的 regulation；模版自身的 regulation 只是派生结果，不得回退取值。
+  return templateRecords.value.find(row => row.id === template.refTechnical && row.type === 'technical')?.regulation ?? '';
+};
+// 已有执行配置按已保存法规回显，不篡改历史；空白行的法规在当前模版切换时带出。
+const seeded = props.item.entries?.length ? props.item.entries.map(row => ({ ...row })) : [blank()];
+const rows = ref<SectionEntry[]>(seeded);
 const initial = ref(JSON.stringify(rows.value));
 const dirty = computed(() => JSON.stringify(rows.value) !== initial.value);
 const people = computed(() => sectionPeople(props.item));
 const laws = computed(regulationOptions);
-const templates = computed(() => templateRecords.value.filter(row => row.type === taskCode(props.item.type) && row.status === 'completed'));
 const templateLabel = computed(() => t(`sectionExecution.templates.${props.item.type}`));
+/** 法规随模版联动：选中 / 切换 / 清空模版时同步 law，法规列只读，不提供独立编辑入口。 */
+function onTemplateChange(row: SectionEntry, value: unknown) {
+  if (lawFromTemplate.value) row.law = lawOfTemplate(typeof value === 'string' ? value : '');
+}
+/** 同一分项内法规不得重复；用其它行实际保存的 law 判断占用，不篡改历史回显法规。 */
+function templateDisabled(row: SectionEntry, templateId: string) {
+  if (!lawFromTemplate.value) return false;
+  const regulation = lawOfTemplate(templateId);
+  return !!regulation && rows.value.some(other => other.id !== row.id && other.law === regulation);
+}
 const busy = ref(false);
 const leaveVisible = ref(false);
 const formRef = ref();
@@ -85,7 +112,11 @@ function drop(event: DragEvent, index: number) {
 function rules(field: 'law' | 'template' | 'externalReview') {
   return [{ validator: (value: unknown, callback: (message?: string) => void) => {
     if (value === '' || value === undefined || value === null) return callback(t('sectionExecution.required'));
-    if (field === 'law' && (!laws.value.includes(String(value)) || rows.value.filter(row => row.law === value).length > 1)) return callback(t('sectionExecution.duplicateLaw'));
+    if (field === 'law') {
+      // 自动带出模式的法规来自模版关联，不能用手工模式的法规候选集校验，否则合法值会被误判为无效。
+      if (!lawFromTemplate.value && !laws.value.includes(String(value))) return callback(t('sectionExecution.duplicateLaw'));
+      if (rows.value.filter(row => row.law === value).length > 1) return callback(t('sectionExecution.duplicateLaw'));
+    }
     if (field === 'template' && !templates.value.some(row => row.id === value)) return callback(t('sectionExecution.invalidTemplate'));
     callback();
   } }];
@@ -128,9 +159,10 @@ async function save(submit: boolean) {
           </tr></thead><tbody>
             <tr v-for="(row, index) in rows" :key="row.id" :class="{ 'is-dragging': dragged === row.id, 'is-drop-before': dropTarget?.id === row.id && dropTarget.edge === 'before', 'is-drop-after': dropTarget?.id === row.id && dropTarget.edge === 'after' }" @dragover="overRow($event, index)" @drop="drop($event, index)">
               <td><div class="law-cell"><button type="button" class="drag-handle" :disabled="busy || rows.length < 2" :draggable="!busy && rows.length > 1" :aria-label="t('sectionExecution.drag', { row: index + 1 })" :title="t('sectionExecution.drag', { row: index + 1 })" @dragstart="startDrag($event, row.id)" @dragend="clearDrag" @keydown.up.prevent="move(index, index - 1)" @keydown.down.prevent="move(index, index + 1)"><IconDragDotVertical /></button>
-                <a-form-item :field="`rows.${index}.law`" hide-label :rules="rules('law')"><a-select v-model="row.law" allow-search allow-clear :placeholder="t('sectionExecution.select')" :aria-label="`${t('sections.law')} ${index + 1}`"><a-option v-for="law in laws" :key="law" :value="law" :disabled="rows.some(other => other.id !== row.id && other.law === law)">{{ law }}</a-option></a-select></a-form-item>
+                <a-form-item v-if="!lawFromTemplate" :field="`rows.${index}.law`" hide-label :rules="rules('law')"><a-select v-model="row.law" allow-search allow-clear :placeholder="t('sectionExecution.select')" :aria-label="`${t('sections.law')} ${index + 1}`"><a-option v-for="law in laws" :key="law" :value="law" :disabled="rows.some(other => other.id !== row.id && other.law === law)">{{ law }}</a-option></a-select></a-form-item>
+                <a-input v-else class="law-derived" :model-value="row.law" disabled :placeholder="t('sectionExecution.lawFromTemplate')" :aria-label="`${t('sections.law')} ${index + 1}${row.law ? '' : '，' + t('sectionExecution.selectTemplateFirst')}`" />
               </div></td>
-              <td><a-form-item :field="`rows.${index}.template`" hide-label :rules="rules('template')"><a-select class="section-template-select" v-model="row.template" allow-search allow-clear :placeholder="t('sectionExecution.select')" :aria-label="`${templateLabel} ${index + 1}`"><template #label><span class="section-template-option"><span class="section-template-name" :title="templates.find(option => option.id === row.template)?.name">{{ templates.find(option => option.id === row.template)?.name }}</span><span class="section-template-version">{{ templates.find(option => option.id === row.template)?.version }}</span></span></template><a-option v-for="template in templates" :key="template.id" :value="template.id" :label="`${template.name} · ${template.version}`"><span class="section-template-option"><span class="section-template-name" :title="template.name">{{ template.name }}</span><span class="section-template-version">{{ template.version }}</span></span></a-option></a-select></a-form-item></td>
+              <td><a-form-item :field="`rows.${index}.template`" hide-label :rules="rules('template')"><a-select class="section-template-select" v-model="row.template" allow-search allow-clear :placeholder="t('sectionExecution.select')" :aria-label="`${templateLabel} ${index + 1}`" @change="onTemplateChange(row, $event)"><template #label><span class="section-template-option"><span class="section-template-name" :title="templates.find(option => option.id === row.template)?.name">{{ templates.find(option => option.id === row.template)?.name }}</span><span class="section-template-version">{{ templates.find(option => option.id === row.template)?.version }}</span></span></template><a-option v-for="template in templates" :key="template.id" :value="template.id" :label="`${template.name} · ${template.version}`" :disabled="templateDisabled(row, template.id)"><span class="section-template-option"><span class="section-template-name" :title="template.name">{{ template.name }}</span><span class="section-template-version">{{ template.version }}</span></span></a-option></a-select></a-form-item></td>
               <td v-if="item.type === 'technical'"><a-form-item :field="`rows.${index}.externalReview`" hide-label :rules="rules('externalReview')"><a-select v-model="row.externalReview" :placeholder="t('sectionExecution.select')" :aria-label="`${t('sectionExecution.externalReview')} ${index + 1}`"><a-option :value="true">{{ t('sections.yes') }}</a-option><a-option :value="false">{{ t('sections.no') }}</a-option></a-select></a-form-item></td>
               <td><div class="entry-actions">
                 <a-button :disabled="busy || rows.length === 1" :aria-label="t('sectionExecution.remove', { row: index + 1 })" :title="t('sectionExecution.remove', { row: index + 1 })" @click="remove(index)"><IconDelete /></a-button>
@@ -162,6 +194,12 @@ h2 { margin: 0 0 var(--mt-ds-space-3); font-size: var(--mt-ds-font-title); font-
 .entry-table :deep(.arco-form-item) { margin: 0; min-width: 0; width: 100%; }
 .entry-table :deep(.arco-select) { width: 100%; }
 .law-cell { display: flex; align-items: flex-start; gap: var(--mt-ds-space-2); }
+.entry-table .law-derived { flex: 1; min-width: 0; }
+/* 有值时法规文本用正文色（黑色）：Arco 禁用态用 -webkit-text-fill-color 覆盖 color，
+   必须同时覆写该属性才能生效；placeholder 仍保持禁用态灰字。 */
+.entry-table .law-derived :deep(.arco-input-wrapper),
+.entry-table .law-derived :deep(.arco-input) { color: var(--color-text-1); }
+.entry-table .law-derived :deep(.arco-input:not(:placeholder-shown)) { -webkit-text-fill-color: var(--color-text-1); }
 .drag-handle { display: grid; place-items: center; flex-shrink: 0; height: var(--mt-ds-control-height); padding: 0; border: 0; background: transparent; color: var(--color-text-3); cursor: grab; }
 .drag-handle:focus-visible { outline: 2px solid var(--app-color-primary); }
 .entry-actions { display: flex; gap: var(--mt-ds-space-2); }

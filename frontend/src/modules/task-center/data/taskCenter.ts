@@ -1,17 +1,14 @@
 /**
  * 导入导出面板（异步导入 / 下载任务列表）数据层。
  *
- * 平台初始框架口径：模块枚举覆盖平台能力（账号、授权、审计、消息、系统）与已接入
- * 下载任务的业务模块（分项管理）。导入任务：processing / success / partial_fail / fail；
- * 下载任务：processing / success / fail（+ expired 演示 30 天保留期）。
- *
- * 模块名走 i18n（taskCenter.modules.*），时间戳为数据层原文，
- * 文件名由页面层按「模块名 + 时间戳」拼装。
+ * 示例记录使用 HMG 已提供导入或下载入口的模块，证书任务与证书管理分别记录。
+ * 模块名称由 taskCenter.modules.* 本地化。
  */
 
 export type TaskKind = 'import' | 'download';
 
-export type TaskModuleKey = 'account' | 'grant' | 'audit' | 'message' | 'system' | 'sections' | 'vehicle' | 'testing' | 'reports' | 'certificates' | 'technical' | 'templates' | 'archive' | 'tags';
+export const TASK_MODULE_KEYS = ['sections', 'vehicle', 'technical', 'testing', 'reports', 'certificates', 'archive', 'templates', 'certificateLibrary', 'tags', 'audit'] as const;
+export type TaskModuleKey = typeof TASK_MODULE_KEYS[number];
 
 export type ImportTaskStatus = 'processing' | 'success' | 'partial_fail' | 'fail';
 
@@ -35,6 +32,15 @@ export interface ImportTaskRecord {
   errorName?: string;
 }
 
+/** 演示错误数据（2026-12-04 用户裁决：下载必须真实落文件）：partial_fail 行的兜底错误数据行，
+ *  错误说明列在首列；抽屉层读取后按当前语言渲染红字并生成 xlsx。 */
+export const DEMO_ERROR_ROWS: Record<string, (string | number)[][]> = {
+  'imp-03': [
+    ['required', 'CERT-2024-0007', '新能源整车认证项目', 'UN R155', 'CERT-2024-0007', 'TÜV', 'SGS', '2024-05-12', '2027-05-11', 'completed'],
+    ['duplicate', 'CERT-2024-0011', '新能源整车认证项目', 'UN R155', 'CERT-2024-0002', 'DEKRA', 'SGS', '2024-08-01', '2027-07-31', 'submitting'],
+  ],
+};
+
 export interface DownloadTaskRecord {
   id: string;
   module: TaskModuleKey;
@@ -51,38 +57,30 @@ export interface DownloadTaskRecord {
   fileName?: string;
 }
 
-export const TASK_MODULE_KEYS: TaskModuleKey[] = ['account', 'grant', 'audit', 'message', 'system', 'sections', 'vehicle', 'testing', 'reports', 'certificates', 'technical', 'templates', 'archive', 'tags'];
-
 export function createImportTaskRecords(): ImportTaskRecord[] {
   return [
-    { id: 'imp-01', module: 'account', fileStamp: '20260705', operator: '张三', time: '2026-07-05 09:15:30', status: 'processing', progress: 66 },
-    { id: 'imp-02', module: 'grant', fileStamp: '20260704', operator: '李四', time: '2026-07-04 15:42:18', status: 'processing', progress: 32 },
-    { id: 'imp-03', module: 'account', fileStamp: '20260701', operator: '张三', time: '2026-07-01 10:23:45', status: 'partial_fail', total: 100, ok: 98, fail: 2 },
-    { id: 'imp-04', module: 'account', fileStamp: '20260630', operator: '李四', time: '2026-06-30 16:08:12', status: 'success', total: 50, ok: 50, fail: 0 },
-    { id: 'imp-05', module: 'grant', fileStamp: '20260629', operator: '王五', time: '2026-06-29 11:05:27', status: 'partial_fail', total: 36, ok: 30, fail: 6 },
-    { id: 'imp-06', module: 'system', fileStamp: '20260628', operator: '赵六', time: '2026-06-28 14:37:56', status: 'success', total: 220, ok: 220, fail: 0 },
-    { id: 'imp-07', module: 'message', fileStamp: '20260626', operator: '张三', time: '2026-06-26 09:48:03', status: 'fail' },
-    { id: 'imp-08', module: 'audit', fileStamp: '20260624', operator: '王五', time: '2026-06-24 17:22:41', status: 'success', total: 78, ok: 78, fail: 0 },
-    { id: 'imp-09', module: 'grant', fileStamp: '20260620', operator: '李四', time: '2026-06-20 10:11:09', status: 'partial_fail', total: 150, ok: 141, fail: 9 },
-    { id: 'imp-10', module: 'account', fileStamp: '20260618', operator: '钱七', time: '2026-06-18 13:59:34', status: 'success', total: 12, ok: 12, fail: 0 },
-    { id: 'imp-11', module: 'system', fileStamp: '20260615', operator: '张三', time: '2026-06-15 08:30:22', status: 'fail' },
-    { id: 'imp-12', module: 'message', fileStamp: '20260612', operator: '李四', time: '2026-06-12 15:20:05', status: 'success', total: 64, ok: 64, fail: 0 },
+    { id: 'imp-01', module: 'certificateLibrary', fileStamp: '20261130', operator: '王芳', time: '2026-11-30 09:15:30', status: 'processing', progress: 48, total: 18, ok: 18, fail: 0 },
+    { id: 'imp-02', module: 'templates', fileStamp: '20261130', operator: '李伟', time: '2026-11-30 08:42:18', status: 'success', total: 8, ok: 8, fail: 0 },
+    { id: 'imp-03', module: 'certificateLibrary', fileStamp: '20261127', operator: '赵磊', time: '2026-11-27 15:42:18', status: 'partial_fail', total: 24, ok: 22, fail: 2 },
+    { id: 'imp-04', module: 'templates', fileStamp: '20261127', operator: '李伟', time: '2026-11-27 14:08:12', status: 'fail' },
+    { id: 'imp-05', module: 'certificateLibrary', fileStamp: '20261126', operator: '王芳', time: '2026-11-26 11:05:27', status: 'success', total: 12, ok: 12, fail: 0 },
+    { id: 'imp-06', module: 'templates', fileStamp: '20261125', operator: '赵磊', time: '2026-11-25 15:42:18', status: 'success', total: 5, ok: 5, fail: 0 },
   ];
 }
 
 export function createDownloadTaskRecords(): DownloadTaskRecord[] {
   return [
-    { id: 'dl-01', module: 'audit', fileStamp: '20260705100812', operator: '王五', time: '2026-07-05 10:08:12', status: 'processing', progress: 40 },
-    { id: 'dl-02', module: 'account', fileStamp: '20260704161530', operator: '张三', time: '2026-07-04 16:15:30', status: 'success' },
-    { id: 'dl-03', module: 'grant', fileStamp: '20260701131516', operator: '张三', time: '2026-07-01 13:15:16', status: 'success' },
-    { id: 'dl-04', module: 'account', fileStamp: '20260630095820', operator: '李四', time: '2026-06-30 09:58:20', status: 'success', expired: true },
-    { id: 'dl-05', module: 'message', fileStamp: '20260628143022', operator: '王五', time: '2026-06-28 14:30:22', status: 'fail' },
-    { id: 'dl-06', module: 'audit', fileStamp: '20260625174455', operator: '赵六', time: '2026-06-25 17:44:55', status: 'success' },
-    { id: 'dl-07', module: 'system', fileStamp: '20260622112748', operator: '张三', time: '2026-06-22 11:27:48', status: 'success' },
-    { id: 'dl-08', module: 'message', fileStamp: '20260618150233', operator: '李四', time: '2026-06-18 15:02:33', status: 'success' },
-    { id: 'dl-09', module: 'audit', fileStamp: '20260610093015', operator: '钱七', time: '2026-06-10 09:30:15', status: 'success', expired: true },
-    { id: 'dl-10', module: 'grant', fileStamp: '20260605082247', operator: '王五', time: '2026-06-05 08:22:47', status: 'success' },
-    { id: 'dl-11', module: 'account', fileStamp: '20260530164109', operator: '张三', time: '2026-05-30 16:41:09', status: 'success' },
-    { id: 'dl-12', module: 'system', fileStamp: '20260528101240', operator: '李四', time: '2026-05-28 10:12:40', status: 'success', expired: true },
+    { id: 'dl-01', module: 'vehicle', fileStamp: '20261130090812', operator: '李伟', time: '2026-11-30 09:08:12', status: 'success', fileName: '乘用车车型配置参数表.docx' },
+    { id: 'dl-02', module: 'technical', fileStamp: '20261130085730', operator: '王芳', time: '2026-11-30 08:57:30', status: 'success', fileName: '高压系统技术参数表.pdf' },
+    { id: 'dl-03', module: 'testing', fileStamp: '20261130083616', operator: '赵磊', time: '2026-11-30 08:36:16', status: 'processing', progress: 42, fileName: '车辆制动系统测试记录.docx' },
+    { id: 'dl-04', module: 'reports', fileStamp: '20261127155820', operator: '赵磊', time: '2026-11-27 15:58:20', status: 'success', fileName: '车辆制动系统检测报告.pdf' },
+    { id: 'dl-05', module: 'certificates', fileStamp: '20261127143022', operator: '王芳', time: '2026-11-27 14:30:22', status: 'fail', fileName: '零部件认证证书.pdf' },
+    { id: 'dl-06', module: 'archive', fileStamp: '20261126174455', operator: '李伟', time: '2026-11-26 17:44:55', status: 'success', fileName: '整车型式认证交付清单.xlsx' },
+    { id: 'dl-07', module: 'certificateLibrary', fileStamp: '20261126112748', operator: '王芳', time: '2026-11-26 11:27:48', status: 'success' },
+    { id: 'dl-08', module: 'sections', fileStamp: '20261125150233', operator: '赵磊', time: '2026-11-25 15:02:33', status: 'success' },
+    { id: 'dl-09', module: 'templates', fileStamp: '20261125093015', operator: '李伟', time: '2026-11-25 09:30:15', status: 'success' },
+    { id: 'dl-10', module: 'tags', fileStamp: '20261124082247', operator: '王芳', time: '2026-11-24 08:22:47', status: 'success' },
+    { id: 'dl-11', module: 'audit', fileStamp: '20261123164109', operator: '赵磊', time: '2026-11-23 16:41:09', status: 'success' },
+    { id: 'dl-12', module: 'archive', fileStamp: '20261028101240', operator: '李伟', time: '2026-10-28 10:12:40', status: 'success', expired: true, fileName: '车型认证阶段审查记录.docx' },
   ];
 }

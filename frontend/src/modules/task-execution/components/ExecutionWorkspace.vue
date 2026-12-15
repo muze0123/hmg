@@ -17,9 +17,11 @@ import { collaborationReady, assignmentIsMine } from '../../vehicle/data/collabo
 import { MOCK_CURRENT_USER, projects } from '../../projects/data/projects';
 import { EDITABLE_TASK_STATUSES } from '../../../shared/taskLifecycle';
 import { statusRole } from '../../../shared/status';
-import { safeRichHtml } from '../utils/richText';
+import TaskExportDialog from './TaskExportDialog.vue';
+import { localWordExportSource } from '../utils/localWordExport';
 import { executionRecords, executionReady, moduleCode, saveExecution, syncExecutionSections, withdrawExecution, createCertificateDraft, type ExecutionModule, type ExecutionRecord } from '../data/workspace';
 const props=defineProps<{module: ExecutionModule}>();
+const exportSource = (task: ExecutionRecord) => localWordExportSource(task, props.module);
 const {t}=useI18n();const route=useRoute();const router=useRouter();
 syncExecutionSections(props.module);
 const base=computed(()=>`/tasks/${props.module}`);
@@ -82,18 +84,16 @@ function beforeUnload(event:BeforeUnloadEvent){if(dirty.value || valuesRef.value
 window.addEventListener('beforeunload',beforeUnload);onBeforeUnmount(()=>window.removeEventListener('beforeunload',beforeUnload));
 const newProject=ref('');
 function startCertificate(){const record=createCertificateDraft(newProject.value);if(record){draft.value=record;dirty.value=true;}}
-const exporting=ref(false);const exportTemplate=ref('');const filename=ref('');
-function printReport(){if(!draft.value || !exportTemplate.value || !filename.value.trim())return;const popup=window.open('','_blank');if(!popup){Message.error(t('reports.exportNote'));return;}popup.document.title=filename.value;const heading=popup.document.createElement('h1');heading.textContent=t('reports.standard');popup.document.body.append(heading);for(const text of [draft.value.id,draft.value.name,draft.value.regulation]){const p=popup.document.createElement('p');p.textContent=text;popup.document.body.append(p);}for(const entry of draft.value.entries){const title=popup.document.createElement('h2');title.textContent=entry.name;popup.document.body.append(title);for(const value of entry.values){const p=popup.document.createElement('div');if(entry.format==='rich')p.innerHTML=safeRichHtml(value);else p.textContent=value;popup.document.body.append(p);}}const style=popup.document.createElement('style');style.textContent='@page { size:A4 portrait; margin:20mm; } body { font-family:sans-serif; overflow-wrap:anywhere; } img { max-width:100%; }';popup.document.head.append(style);popup.document.close();popup.focus();popup.print();}
 </script>
 <template>
   <main class="execution-workspace">
-    <ExecutionTaskList v-if="!route.params.id" :module="module" :rows="executionRecords[module]" :withdraw-task="(id,perspective)=>withdrawExecution(module,id,perspective)" />
+    <ExecutionTaskList v-if="!route.params.id" :module="module" :rows="executionRecords[module]" :export-source="id => exportSource(executionRecords[module].find(row => row.id === id)!)" :withdraw-task="(id,perspective)=>withdrawExecution(module,id,perspective)" />
     <template v-else-if="draft && validMode">
       <AppDetailHeader :ancestor-to="base" :ancestor-label="moduleLabel" :current-label="pageLabel">
         <template #actions>
           <a-space v-if="fillingMode"><a-button class="app-btn-neutral" :disabled="busy" @click="router.push(base)">{{ t('templates.cancel') }}</a-button><a-button type="outline" class="app-btn-neutral draft-button" :disabled="!ready || !participant || valuesRef?.imageBusy" :loading="busy" @click="persist()">{{ t('vehicle.save') }}</a-button><a-button type="primary" :disabled="!participant || !ready || !valuesRef?.hasMineFields || valuesRef?.mineSubmitted || valuesRef?.imageBusy" :loading="busy" @click="submitCurrent">{{ t('vehicle.submit') }}</a-button></a-space>
           <a-space v-else-if="reviewing"><a-button class="app-btn-neutral" :disabled="busy" @click="openApproval('rejected')">{{ t('vehicle.reject') }}</a-button><a-button type="primary" :loading="busy" @click="openApproval('completed')">{{ t('vehicle.pass') }}</a-button></a-space>
-          <a-button v-if="module==='reports' && draft.status==='completed'" class="app-btn-neutral" @click="exporting=true; filename=draft.id">{{ t('reports.export') }}</a-button>
+          <TaskExportDialog v-if="draft.status === 'completed'" :source="exportSource(current || draft)" />
         </template>
       </AppDetailHeader><TaskPauseNotice v-if="draft" :project="draft.project" :status="draft.status" />
       <TaskInformationSection><dl class="execution-facts"><div v-for="key in basics" :key="key"><dt><AppFieldLabel context="detail" colon :text="fieldLabel(key)" /></dt><dd><AppStatusTag v-if="key==='status'" :role="statusRole(draft.status,'tasks')" :label="fieldValue(key)" /><template v-else>{{ fieldValue(key) }}</template></dd></div></dl></TaskInformationSection>
@@ -105,7 +105,7 @@ function printReport(){if(!draft.value || !exportTemplate.value || !filename.val
   </main>
   <a-modal :visible="!!approval" :width="560" :title="t(approval==='completed'?'vehicle.pass':'vehicle.reject')" :aria-label="approvalLabel" :mask-closable="false" :esc-to-close="!busy" :closable="!busy" @cancel="closeApproval"><a-form :model="{opinion}" layout="vertical"><a-form-item required :validate-status="approvalError?'error':undefined" :help="approvalError?t('vehicleApproval.required',{field:approvalLabel}):undefined"><template #label><AppFieldLabel as="label" for="execution-approval" :text="approvalLabel" /></template><a-textarea v-model="opinion" :textarea-attrs="{id:'execution-approval','aria-label':approvalLabel,'aria-required':true,'aria-invalid':approvalError}" :max-length="200" show-word-limit :disabled="busy" :auto-size="{minRows:4,maxRows:8}" @input="approvalError=false" /></a-form-item></a-form><template #footer><a-space><a-button class="app-btn-neutral" :disabled="busy" @click="closeApproval">{{ t('templates.cancel') }}</a-button><a-button type="primary" :loading="busy" @click="confirmApproval">{{ t('designSystem.confirm') }}</a-button></a-space></template></a-modal>
   <ConfirmDialog unsaved :visible="leave" :title="t('vehicle.unsaved')" @update:visible="finishLeave(false)" @confirm="finishLeave(true)" />
-  <a-modal v-model:visible="exporting" :title="t('reports.export')" :mask-closable="false"><a-form :model="{exportTemplate,filename}" layout="vertical"><a-form-item :label="t('reports.template')" required><a-select v-model="exportTemplate" :aria-label="t('reports.template')"><a-option value="standard">{{ t('reports.standard') }}</a-option></a-select></a-form-item><a-form-item :label="t('reports.filename')" required><a-input v-model="filename" :input-attrs="{'aria-label':t('reports.filename')}" :max-length="100" /></a-form-item><p>{{ t('reports.format') }}</p></a-form><template #footer><a-space><a-button class="app-btn-neutral" @click="exporting=false">{{ t('templates.cancel') }}</a-button><a-button type="primary" :disabled="!exportTemplate || !filename.trim()" @click="printReport">{{ t('reports.preview') }}</a-button></a-space></template></a-modal>
+
 </template>
 <style scoped>
 .execution-workspace {min-width:0;display:flex;flex-direction:column;gap:var(--mt-ds-space-3);color:var(--color-text-1);}

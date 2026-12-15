@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import MessageCenterEntry from '../modules/messages/components/MessageCenterEntry.vue';
 import { nextTick, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
 import {
-  IconCheck, IconClose, IconLanguage, IconList,
-  IconMoon, IconNotification, IconSun,
+  IconCheck, IconLanguage, IconList,
+  IconMoon, IconSun,
 } from '@arco-design/web-vue/es/icon';
 import { navigationItems } from '../app/navigation';
 import { useLocaleStore } from '../app/stores/locale';
@@ -14,12 +15,6 @@ import { setThemeMode, themeMode } from '../design/theme';
 import GlobalAssistant from './GlobalAssistant.vue';
 import hmgLogo from '../assets/hmg-logo.svg';
 
-interface Notice {
-  id: number;
-  titleKey: string;
-  detailKey: string;
-  time: string;
-}
 
 const route = useRoute();
 const localeStore = useLocaleStore();
@@ -28,13 +23,7 @@ const { t } = useI18n({ useScope: 'global' });
 const themeOpen = ref(false);
 const languageOpen = ref(false);
 const taskTooltipVisible = ref(false);
-const notificationsOpen = ref(false);
 const navRef = ref<HTMLElement | null>(null);
-const notices = ref<Notice[]>([
-  { id: 1, titleKey: 'notices.system', detailKey: 'notices.license', time: '10:21' },
-  { id: 2, titleKey: 'notices.overdue', detailKey: 'notices.overdueDetail', time: '09:48' },
-  { id: 3, titleKey: 'notices.alert', detailKey: 'notices.alertDetail', time: '09:12' },
-]);
 
 function selectTheme(value: unknown) {
   if (value === 'light' || value === 'dark') setThemeMode(value);
@@ -130,26 +119,7 @@ watch([() => route.name, () => localeStore.locale], revealActiveNavigation);
           </button>
         </a-tooltip>
 
-        <a-popover v-model:popup-visible="notificationsOpen" trigger="hover" position="br" content-class="shell-notifications-popover" arrow-class="shell-notifications-arrow">
-          <button class="shell-icon-button shell-notice-trigger" type="button" :aria-label="t('shell.notifications')" @click="notificationsOpen = true">
-            <IconNotification :size="19" /><span v-if="notices.length" class="shell-unread-dot" aria-hidden="true" />
-          </button>
-          <template #content>
-            <section class="shell-notifications" :aria-label="t('shell.notifications')">
-              <p v-if="!notices.length" class="shell-notification-empty">{{ t('shell.noNotifications') }}</p>
-              <article v-for="notice in notices" :key="notice.id" class="shell-notification">
-                <span class="shell-notification-dot" aria-hidden="true" />
-                <div class="shell-notification-body">
-                  <div class="shell-notification-heading"><strong>{{ t(notice.titleKey) }}</strong><time>{{ notice.time }}</time></div>
-                  <p>{{ t(notice.detailKey) }}</p>
-                </div>
-                <button type="button" class="shell-dismiss" :aria-label="`${t('shell.dismiss')}: ${t(notice.titleKey)}`" @click="notices = notices.filter((item) => item.id !== notice.id)">
-                  <IconClose :size="15" />
-                </button>
-              </article>
-            </section>
-          </template>
-        </a-popover>
+        <MessageCenterEntry />
       </div>
     </a-layout-header>
     <a-layout-content class="default-layout-content"><slot /></a-layout-content>
