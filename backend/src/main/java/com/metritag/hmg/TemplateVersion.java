@@ -7,5 +7,6 @@ public class TemplateVersion {
  @Column(name="template_id", nullable=false) public String templateId;
  @Column(nullable=false) public String revision;
  @Column(nullable=false) public boolean published;
+ @Column(nullable=false) public boolean disabled;
  @Column(name="schema_json", nullable=false, columnDefinition="text") public String schemaJson;
 }

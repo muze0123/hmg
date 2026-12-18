@@ -3,6 +3,7 @@ import { currentApiUser, request, requestFile, type Kind } from '../../../shared
 import type { ExportTemplateDocument, ExportTemplateEvent, ExportTemplateStatus } from './exportTemplateDocs';
 import { MOCK_CURRENT_USER } from '../../projects/data/projects';
 import { templateRecords } from './templates';
+import { fixtureRegulationTemplateId } from './regulationMatching';
 import { readLocalExportTemplateChanges, saveLocalExportTemplateChange } from './localExportTemplateStorage';
 
 export interface ExportTemplateDraft extends Omit<ExportTemplateDocument, 'versionId' | 'regulation'> {
@@ -33,8 +34,11 @@ const presetSources = [
   ['TECHNICAL', 'TPL-2-3', '车辆技术参数表', 'COMPLETED', localAccount, '李伟'],
   ['TESTING', 'TPL-3-3', '测试记录导出模版', 'REVIEWING', localAccount, '王芳'],
   ['REPORT', 'TPL-4-4', '检测报告导出模版', 'REVIEWING', '王芳', localAccount],
+  // 2026-12-17 终版裁决：提交人=审批人=当前用户 → 详情/撤回/审批三键同显。
+  ['TECHNICAL', 'TPL-2-3', '整车技术参数归档导出模版', 'REVIEWING', localAccount, localAccount],
   ['CERTIFICATE', 'TPL-5-5', '零部件证书归档模版', 'REJECTED', localAccount, '李伟'],
   ['VEHICLE', 'TPL-1-1', '乘用车配置汇总表', 'WITHDRAWN', localAccount, '赵磊'],
+  ['CERTIFICATE', fixtureRegulationTemplateId('certificate', 'GB-2024-001'), '证书任务认证范围导出模版', 'COMPLETED', localAccount, '李伟'],
 ] as const satisfies readonly (readonly [Kind, string, string, ExportTemplateStatus, string, string | null])[];
 
 const presets = presetSources.flatMap<ExportTemplateDraft>(([kind, id, name, status, createdBy, reviewer], index) => {

@@ -1,4 +1,7 @@
-import { ref } from 'vue';
+import { snapshotReferences } from '../../../shared/executionDependencies';
+import { regulationCatalog } from '../../projects/data/regulationCatalog';
+import { fixtureRegulationTemplateId } from './regulationMatching';
+import { ref, watch } from 'vue';
 
 const types = ['vehicle', 'technical', 'testing', 'report', 'certificate'];
 const templateNames: Record<string, readonly string[]> = {
@@ -92,9 +95,32 @@ export const TEMPLATE_REGION_COUNTRY_MAP: Record<string, readonly string[]> = {
 export const TEMPLATE_COUNTRY_CODES: readonly string[] = [
   ...new Set(Object.values(TEMPLATE_REGION_COUNTRY_MAP).flat()),
 ];
-export const TEMPLATE_VEHICLE_TYPE_CODES = ['car', 'truck'] as const;
+export const TEMPLATE_VEHICLE_TYPE_CODES = ['m1n1', 'n2n3', 'm2m3'] as const;
 /** 法规编号为业务原文，不进翻译字典。 */
-export const TEMPLATE_REGULATIONS = ['UN R155', 'UN R156', 'GB 44464-2024', 'ISO/SAE 21434', 'UNECE R100', 'GB/T 40429-2021'];
+export const TEMPLATE_REGULATIONS = ['UN R155', 'UN R156', 'GB 44464-2024', 'ISO/SAE 21434', 'UNECE R100', 'GB/T 40429-2021'] as const;
+/**
+ * 法规编号 → 适用区域 / 国家（2026-12-16 用户裁决）：编辑器选择法规后，
+ * 适用区域、适用国家只显示该法规对应的区域与国家；未选法规时两者禁用置灰。
+ * UN 法规按UNECE 缔约区域取欧洲（eu），GB/GT 为中国，ISO/SAE 21434 为全球通行取北美代表，
+ * R100 为电动车安全法规取韩国。区域 code 与 TEMPLATE_REGION_CODES 一致。
+ */
+export const REGULATION_REGION_COUNTRY_MAP: Record<string, { region: string; country: string }> = {
+  'UN R155': { region: 'europe', country: 'eu' },
+  'UN R156': { region: 'europe', country: 'eu' },
+  'GB 44464-2024': { region: 'asia', country: 'china' },
+  'ISO/SAE 21434': { region: 'northAmerica', country: 'usa' },
+  'UNECE R100': { region: 'asia', country: 'korea' },
+  'GB/T 40429-2021': { region: 'asia', country: 'china' },
+};
+/** 根据法规取区域；未知法规返回空（编辑器据此禁用区域/国家）。 */
+export function regulationRegionOf(law: string): string {
+  return REGULATION_REGION_COUNTRY_MAP[law]?.region || '';
+}
+/** 根据法规 + 区域取国家；未知法规返回空。 */
+export function regulationCountryOf(law: string, region: string): string {
+  if (!region || regulationRegionOf(law) !== region) return '';
+  return REGULATION_REGION_COUNTRY_MAP[law]?.country || '';
+}
 /** 与 user profile 的当前用户一致，用于导入 / 复制 / 编辑时写入创建人与更新人。 */
 export const MOCK_CURRENT_USER = '张三';
 const PEOPLE = ['张三', '李四', '王五', '赵六'];
@@ -103,6 +129,8 @@ const STATUS_CYCLE = ['submitting', 'reviewing', 'completed', 'rejected', 'withd
 
 export interface Entry { id: string; name: string; format: string; note: string; columns?: string[]; number?: string; tag?: string; partsCertificate?: string; vehicle?: string; technical?: string; testing?: string; report?: string }
 export interface TemplateRecord {
+  disabled?: boolean;
+  referenceSnapshots?: Partial<Record<'refVehicle' | 'refTechnical' | 'refTesting' | 'refReport', TemplateRecord>>;
   // 使用记录视图派生字段
   project?: string; user?: string; used?: string;
   id: string;
@@ -124,7 +152,8 @@ export interface TemplateRecord {
   created: string;          // 创建时间
   updatedBy: string;        // 更新人
   updated: string;          // 更新时间
-  submitter: string;        // 提交人（业务原文）；审批视角由页面切换控件决定
+  submitter: string;        // 提交人（业务原文）
+  reviewer?: string;        // 审批人（业务原文）：审批中行按 submitter/reviewer 身份决定操作列（撤回/审批/三键）
   entries: Entry[];
   // 模版级引用（2026-11-23 用户裁决）：存被引用的已完成模版 id；配置项字段存该模版内 Entry.id。
   refVehicle?: string;      // 技术资料 → 引用车型配置
@@ -181,6 +210,20 @@ function fixtureEvents(status: string, day: string, creator: string, updater: st
 }
 
 /**
+ * 审批中演示行的身份分配（2026-12-17 用户裁决）：10 条 reviewing 按序循环三种身份，
+ * 使「任务填写模版」列表可例举——① 当前用户=提交人（详情/撤回）② 当前用户=审批人（详情/审批）
+ * ③ 提交人=审批人=当前用户（详情/撤回/审批）。当前用户口径 = 本模块 MOCK_CURRENT_USER（张三）。
+ */
+function reviewIdentity(index: number, n: number): { submitter: string; reviewer: string } {
+  const others = PEOPLE.filter(person => person !== MOCK_CURRENT_USER); // 非当前用户候选（李四/王五/赵六）
+  const other = others[index % others.length]!;
+  const slot = (index * 2 + (n === 1 ? 0 : 1)) % 3;
+  if (slot === 0) return { submitter: MOCK_CURRENT_USER, reviewer: other }; // 仅提交人 → 详情/撤回
+  if (slot === 1) return { submitter: other, reviewer: MOCK_CURRENT_USER }; // 仅审批人 → 详情/审批
+  return { submitter: MOCK_CURRENT_USER, reviewer: MOCK_CURRENT_USER }; // 两者同一人 → 详情/撤回/审批
+}
+
+/**
  * 模块级 typed mock，接入 API 前由前端持有。
  * 记录存枚举 code（状态 / 类型 / 区域 / 国家 / 车辆类型），展示文案由页面层翻译；
  * 编号、名称、描述、版本号、人名与日期为业务原文。
@@ -189,23 +232,29 @@ function fixtureEvents(status: string, day: string, creator: string, updater: st
 export const templateRecords = ref<TemplateRecord[]>(types.flatMap((type, index) =>
   Array.from({ length: 7 }, (_, n) => {
     const day = String(2 + n * 3).padStart(2, '0');
-    // 区域与国家取自同一映射：保证每条记录的 country 确实属于其 region。
-    const region = TEMPLATE_REGION_CODES[n % TEMPLATE_REGION_CODES.length]!;
-    const country = TEMPLATE_REGION_COUNTRY_MAP[region]![0]!;
     /**
-     * 模版级引用（2026-12-15 用户裁决）：测试记录 / 报告 / 证书必须引用技术资料，
-     * 法规编号派生自被引用的技术资料模版，不在本模版单独选择；技术资料引用车型配置。
-     * 引用目标固定在已完成（completed）模版：technical=TPL-2-3/2-7，testing=TPL-3-3/3-7，
-     * report=TPL-4-3/4-7，vehicle=TPL-1-3/1-7。两类已完成模版必须引用不同的技术资料模版，
-     * 否则执行抽屉新增第二行时，同法规模版会被占用规则全部禁用，导致无法再选择模版。
+     * 2026-12-16 用户裁决：region/country 取决于本模版 regulation（REGULATION_REGION_COUNTRY_MAP），
+     * 同法规模版共享同一区域与国家，与编辑器「选法规后带出区域/国家」的联动口径一致。
+     * testing/report/certificate 的法规与引用链源头（TPL-2-{3|7}）保持一致。
      */
     const refNumber = n >= 4 ? 7 : 3;
+    const regulationValue = (['testing', 'report', 'certificate'] as string[]).includes(type)
+      ? TEMPLATE_REGULATIONS[(refNumber - 1) % TEMPLATE_REGULATIONS.length]!
+      : TEMPLATE_REGULATIONS[n % TEMPLATE_REGULATIONS.length]!;
+    const scope = REGULATION_REGION_COUNTRY_MAP[regulationValue] || { region: TEMPLATE_REGION_CODES[0], country: TEMPLATE_REGION_COUNTRY_MAP[TEMPLATE_REGION_CODES[0]]![0]! };
+    const region = scope.region;
+    const country = scope.country;
+    /**
+     * 模版级引用（2026-11-23 引入；2026-12-16 用户裁决改法）：testing/report/certificate
+     * 的引用字段仍指向 completed 模版，但法规编号恢复手选，不再由 refTechnical 派生。
+     * 引用目标固定：technical=TPL-2-3/2-7，testing=TPL-3-3/3-7，report=TPL-4-3/4-7，
+     * vehicle=TPL-1-3/1-7。两类已完成模版必须引用不同的技术资料模版，
+     * 否则执行抽屉新增第二行时，同法规模版会被占用规则全部禁用，导致无法再选择模版。
+     */
     const technicalRef = `TPL-2-${refNumber}`;
     const testingRef = `TPL-3-${refNumber}`;
     const reportRef = `TPL-4-${refNumber}`;
     const vehicleRef = `TPL-1-${refNumber}`;
-    // 与 TPL-2-{3|7} 自身的 regulation 公式一致，保证引用链派生值与源头模版法规相同。
-    const linkedRegulation = TEMPLATE_REGULATIONS[(refNumber - 1) % TEMPLATE_REGULATIONS.length]!;
     const refFields = type === 'technical' ? { refVehicle: vehicleRef }
       : type === 'testing' ? { refTechnical: technicalRef }
       : type === 'report' ? { refTechnical: technicalRef, refTesting: testingRef }
@@ -216,9 +265,7 @@ export const templateRecords = ref<TemplateRecord[]>(types.flatMap((type, index)
       type,
       name: templateNames[type]![n]!,
       description: `${descriptions[type]} ${String(n + 1).padStart(2, '0')}`,
-      regulation: (['testing', 'report', 'certificate'] as string[]).includes(type)
-        ? linkedRegulation
-        : TEMPLATE_REGULATIONS[n % TEMPLATE_REGULATIONS.length]!,
+      regulation: regulationValue,
       ...refFields,
       region,
       country,
@@ -229,8 +276,9 @@ export const templateRecords = ref<TemplateRecord[]>(types.flatMap((type, index)
       created: `2025-11-${day}`,
       updatedBy: PEOPLE[(n + 1) % PEOPLE.length]!,
       updated: `2025-12-${day}`,
-      // 提交人为业务原文；审批中行的可见操作由工具栏视角切换控件决定
-      submitter: n === 1 ? '李四' : MOCK_CURRENT_USER,
+      // 提交人 / 审批人为业务原文；审批中行按身份决定操作列（提交人专属撤回、审批人专属审批、同一人三键）。
+      // 10 条 reviewing（5 类型 × n=1/5）按序循环三种身份，确保列表能例举出全部三种操作列。
+      ...(STATUS_CYCLE[n] === 'reviewing' ? reviewIdentity(index, n) : { submitter: n === 1 ? '李四' : MOCK_CURRENT_USER }),
       events: fixtureEvents(STATUS_CYCLE[n]!, day, PEOPLE[n % PEOPLE.length]!, PEOPLE[(n + 1) % PEOPLE.length]!, n === 1 ? '李四' : MOCK_CURRENT_USER),
       entries: type === 'vehicle' ? [
         { id: `vehicle-${n}-model`, number: '01', name: '销售版本', format: 'text', note: '', tag: 'TAG-SALES' },
@@ -255,8 +303,86 @@ export const templateRecords = ref<TemplateRecord[]>(types.flatMap((type, index)
         { id: `report-${n}-analysis`, number: '02', name: '分析说明', format: 'rich', technical: technicalRef, testing: testingRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
         { id: `report-${n}-result`, number: '03', name: '结果明细', format: 'table', columns: ['项目', '结果'], technical: technicalRef, testing: testingRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
       ] : type === 'certificate' ? [
-        { id: `certificate-${n}-scope`, number: '01', name: '认证范围', format: 'text', technical: technicalRef, testing: testingRef, report: reportRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'yes' },
-        { id: `certificate-${n}-description`, number: '02', name: '认证说明', format: 'rich', technical: technicalRef, testing: testingRef, report: reportRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
+        { id: `certificate-${n}-scope`, number: '01', name: '认证范围', format: 'text', report: `report-${refNumber}-scope`, note: '', tag: 'TAG-PROJECT', partsCertificate: 'yes' },
+        { id: `certificate-${n}-description`, number: '02', name: '认证说明', format: 'rich', technical: `technical-${refNumber}-description`, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
       ] : [],
     };
   })));
+
+// 2026-12-18 审批中示例补齐：每类模版额外生成一条「提交人=审批人=当前用户」记录，
+// 与既有 n=2（仅提交人）、n=6（仅审批人）共同保证任务填写模版列表能例举出三种操作列。
+for (const [index, type] of types.entries()) {
+  const base = templateRecords.value.find(row => row.type === type && row.id === `TPL-${index + 1}-2`);
+  if (!base) continue;
+  const both = JSON.parse(JSON.stringify(base)) as TemplateRecord;
+  both.id = `TPL-${index + 1}-8`;
+  both.name = `${both.name} · 双身份审批示例`;
+  both.submitter = MOCK_CURRENT_USER;
+  both.reviewer = MOCK_CURRENT_USER;
+  both.history = [];
+  both.baseVersion = '';
+  both.version = 'V1.0.0';
+  templateRecords.value.push(both);
+}
+
+
+// Approved, explicitly linked applicability fixtures for main-task regulation inheritance.
+// Existing template records and user edits remain intact; only new deterministic fixture IDs are added.
+for (const law of regulationCatalog) {
+  for (const type of ['technical', 'testing', 'report', 'certificate']) {
+    const base = templateRecords.value.find(row => row.type === type && row.status === 'completed')!;
+    for (let variant = 1; variant <= (type === 'technical' ? 2 : 1); variant++) {
+      const record: TemplateRecord = JSON.parse(JSON.stringify(base));
+      record.id = fixtureRegulationTemplateId(type, law.id, variant);
+      record.name = `${law.id} · ${base.name}${variant === 2 ? ' Ⅱ' : ''}`;
+      record.region = law.region; record.country = law.country; record.regulation = law.id;
+      record.history = []; record.baseVersion = ''; record.version = 'V1.0.0';
+      if (type !== 'technical') record.refTechnical = fixtureRegulationTemplateId('technical', law.id);
+      if (type === 'report') record.refTesting = fixtureRegulationTemplateId('testing', law.id);
+      if (type === 'certificate') record.refReport = fixtureRegulationTemplateId('report', law.id);
+      record.entries = record.entries.map((entry, index) => ({ ...entry, id: `${record.id}-field-${index + 1}` }));
+      if (type === 'certificate') {
+        // Fixture fields point at the cloned source fields, whose IDs differ from the base template.
+        record.entries[0]!.report = `${record.refReport}-field-1`;
+        record.entries[1]!.technical = `${record.refTechnical}-field-3`;
+      }
+      templateRecords.value.push(record);
+    }
+  }
+}
+
+try {
+  const saved = JSON.parse(localStorage.getItem('hmg-template-governance-v1') || 'null');
+  if (Array.isArray(saved)) for (const row of saved) {
+    if (!row?.id || !Array.isArray(row.entries)) continue;
+    const index = templateRecords.value.findIndex(item => item.id === row.id);
+    if (index >= 0) templateRecords.value[index] = row;
+    else templateRecords.value.push(row);
+  }
+} catch { /* Existing records remain readable when browser storage is unavailable. */ }
+// 演示身份规范化须在 localStorage 恢复之后执行，避免旧缓存覆盖三种审批中示例的提交人 / 审批人字段。
+for (const row of templateRecords.value) {
+  if (row.status !== 'reviewing') continue;
+  const matched = /^TPL-(\d+)-(\d+)$/.exec(row.id);
+  if (!matched) continue;
+  const index = Number(matched[1]) - 1;
+  const n = Number(matched[2]);
+  if (n === 8) { row.submitter = MOCK_CURRENT_USER; row.reviewer = MOCK_CURRENT_USER; continue; }
+  if (n !== 2 && n !== 6) continue;
+  // id 后缀 = 生成序号 n+1，reviewIdentity 接收生成序号，故回退 1。
+  const identity = reviewIdentity(index, n - 1);
+  row.submitter = identity.submitter;
+  row.reviewer = identity.reviewer;
+}
+try { const deleted = JSON.parse(localStorage.getItem('hmg-template-deleted-v1') || '[]'); if (Array.isArray(deleted)) templateRecords.value = templateRecords.value.filter(row => !deleted.includes(row.id)); } catch { /* Ignore invalid tombstone data. */ }
+// Freeze the existing approved dataset before any new version can alter a reference.
+for (const row of templateRecords.value) {
+  if (row.status !== 'completed' || row.referenceSnapshots) continue;
+  try { row.referenceSnapshots = snapshotReferences(row, templateRecords.value).referenceSnapshots; } catch { /* Unresolvable legacy bindings remain unavailable for new tasks. */ }
+}
+watch(templateRecords, rows => { try { localStorage.setItem('hmg-template-governance-v1', JSON.stringify(rows)); } catch { /* Persistence is retried on the next edit. */ } }, { deep: true });
+
+export function commitTemplateRecords(rows: TemplateRecord[]) {
+  localStorage.setItem('hmg-template-governance-v1', JSON.stringify(rows));
+  templateRecords.value = rows;
+}

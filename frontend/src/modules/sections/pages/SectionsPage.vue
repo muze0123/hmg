@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { sectionRegulations } from '../data/regulations';
-import { displayedTaskStatus, taskPaused } from '../../projects/data/suspension';
+import { childDisplayStatus, childLocked } from '../../projects/data/suspension';
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
@@ -18,11 +18,15 @@ import { useTaskCenterStore } from '../../task-center/stores/taskCenter';
 import { makeSectionsExport } from '../data/export';
 import { MOCK_CURRENT_USER } from '../../projects/data/projects';
 import SectionExecutionDrawer from '../components/SectionExecutionDrawer.vue';
-import { saveSectionExecution, sectionPeople, withdrawSection } from '../data/execution';
+import { sectionPeople, withdrawSection } from '../data/execution';
 import { items, PRIORITY_CODES, STATUS_CODES, TYPE_CODES, type Item } from '../data/items';
+import { vehicleRecords } from '../../vehicle/data/vehicle';
+import { syncConfiguredVehicles } from '../../vehicle/data/execution';
 
 /** Execution configuration is local module state until an API contract is available. */
 const { t } = useI18n();
+// 车型配置分项直达前需确保车型记录已从主任务同步（懒加载兜底）。
+syncConfiguredVehicles();
 const router = useRouter();
 
 /** 业务字段全集：筛选、表格、列设置、导出共用同一套 key 与文案 */
@@ -34,17 +38,28 @@ function fieldLabel(key: FieldKey): string {
   return t(`sections.${key}`);
 }
 function rowActions(row: Item): string[] {
-  if (row.status === 'pending' || row.status === 'withdrawn') return ['execute'];
-  if (['rejected'].includes(row.status)) return ['edit'];
+  // 主任务撤回闩锁：下级统一显示已撤回，仅保留详情，不渲染任何操作按钮。
+  if (childLocked(row.project, row.status)) return [];
+  // 进行中可编辑（2026-12-16 用户五次裁决）：返工（returnedFromReview）与普通进行中统一开放编辑；
+  // 编辑复用执行抽屉回显已保存的法规/模版/外审配置。
+  if (row.status === 'active') return ['edit'];
+  if (row.status === 'pending') return ['execute'];
+  // 分项层不再有持久 withdrawn（2026-12-16 用户裁决：撤回即返工 active+returnedFromReview）；
+  // 历史数据兜底按返工处理，提供编辑入口。
+  if (['rejected', 'withdrawn'].includes(row.status)) return ['edit'];
+  // 审批中行按身份判定（2026-12-17 终版裁决）：撤回为执行人专属，审批为审批人专属；
+  // 仅执行人→【详情】【撤回】；仅审批人→【详情】【审批】；执行人=审批人=当前用户（同一人）→【详情】【撤回】【审批】三键同显。
   if (row.status === 'reviewing') {
-    if (row.executor === MOCK_CURRENT_USER.accountId) return ['withdraw'];
-    if (row.reviewer === MOCK_CURRENT_USER.accountId) return ['review'];
+    const actions: string[] = [];
+    if (row.executor === MOCK_CURRENT_USER.accountId) actions.push('withdraw');
+    if (row.reviewer === MOCK_CURRENT_USER.accountId) actions.push('review');
+    return actions;
   }
   return [];
 }
 const withdrawId = ref('');
 function confirmSectionWithdrawal() {
-  if (withdrawSection(withdrawId.value)) Message.success(t('taskWithdrawal.success'));
+  if (withdrawSection(withdrawId.value)) Message.success(t('taskWithdrawal.childSuccess'));
   else Message.warning(t('taskWithdrawal.changed'));
   withdrawId.value = '';
 }
@@ -53,10 +68,18 @@ const executionOpen = ref(false);
 const executionRecord = computed(() => items.find(row => row.id === executionId.value));
 let executionTrigger: HTMLElement | null = null;
 function openEntry(row: Item, action: string) {
-  if (taskPaused(row.project, row.status)) return;
+  if (childLocked(row.project, row.status)) return;
   if (action === 'withdraw') { withdrawId.value = row.id; return; }
   if (action === 'execute' || action === 'edit') {
-    if (row.type === 'vehicle') { saveSectionExecution(row, []); return; }
+    // 车型配置分项无法规/模版/标签执行配置（其配置在车型配置模块），直达车型配置执行页
+    // （2026-12-17 修复：原 saveSectionExecution(row,[]) 返回值被丢弃，点击无任何反馈）。
+    if (row.type === 'vehicle') {
+      const projectId = row.project;
+      const vehicleRecord = vehicleRecords.value.find(record => record.projectId === projectId);
+      if (vehicleRecord) router.push(`/tasks/vehicle/${vehicleRecord.id}/${action}`);
+      else { Message.warning(t('sections.vehicleNotLinked')); }
+      return;
+    }
     executionTrigger = document.activeElement as HTMLElement;
     executionId.value = row.id;
     executionOpen.value = true;
@@ -65,15 +88,27 @@ function openEntry(row: Item, action: string) {
   router.push({ path: `/sections/${row.id}`, query: { action } });
 }
 watch(executionOpen, async open => { if (!open) { await nextTick(); executionTrigger?.isConnected && executionTrigger.focus(); } });
-const relationshipTabs = ['all', 'pending', 'handled', 'created', 'cc'] as const;
+const relationshipTabs = ['all', 'pending', 'handled', 'created', 'participated', 'cc'] as const;
 type RelationshipTab = typeof relationshipTabs[number];
 const activeRelationship = ref<RelationshipTab>('all');
 function matchesRelationship(row: Item, tab: RelationshipTab): boolean {
   const user = MOCK_CURRENT_USER.accountId;
-  if (tab === 'pending' && taskPaused(row.project, row.status)) return false;
-  if (tab === 'pending') return (row.executor === user && ['pending', 'rejected', 'withdrawn'].includes(row.status)) || (row.reviewer === user && row.status === 'reviewing');
+  if (tab === 'pending') {
+    if (childLocked(row.project, row.status)) return false;
+    // 待我处理（2026-12-17 用户裁决，与任务管理终版判据对齐，仅含需我动手的行）：
+    // ① 待处理且我为执行人 → 去【执行】；
+    // ② 已驳回且我为执行人 → 去【编辑】返工（驳回后必须重新提交，属待办）；
+    // ③ 审批中且我为审批人 → 去【审批】。
+    // 进行中（含撤回返工，已提交执行配置）、审批中仅执行人（只能撤回）、历史已撤回及终态不纳入待办——
+    // 原实现把进行中 / 已驳回一并计入，导致已处理（进行中）的行与「已处理的」页签重叠，已纠正。
+    if (row.status === 'pending' || row.status === 'rejected') return row.executor === user;
+    if (row.status === 'reviewing') return row.reviewer === user;
+    return false;
+  }
   if (tab === 'handled') return row.handledBy.includes(user);
   if (tab === 'created') return row.creator === user;
+  // 我参与的：当前用户是执行人或审核人
+  if (tab === 'participated') return row.executor === user || row.reviewer === user;
   if (tab === 'cc') return row.ccUsers.includes(user);
   return true;
 }
@@ -84,7 +119,7 @@ const ENUM_KEYS: readonly FieldKey[] = ['priority', 'type', 'status'];
 const SELECT_KEYS: readonly FieldKey[] = [...ENUM_KEYS, 'executor', 'reviewer'];
 const DATE_KEYS: readonly FieldKey[] = ['createdAt', 'end', 'actual', 'executedAt', 'reviewedAt'];
 const FILTER_OPTIONS: Partial<Record<FieldKey, readonly string[]>> = {
-  priority: PRIORITY_CODES, type: TYPE_CODES, status: [...STATUS_CODES, 'paused'],
+  priority: PRIORITY_CODES, type: TYPE_CODES, status: [...STATUS_CODES],
 };
 function filterOptions(key: FieldKey): readonly string[] {
   if (key === 'executor' || key === 'reviewer') return [...new Set(items.map(row => row[key]))];
@@ -95,7 +130,7 @@ function filterOptionLabel(key: FieldKey, value: string): string {
     const row = items.find(row => row[key] === value);
     return row ? sectionPeople(row)[key] : value;
   }
-  return value === 'paused' ? t('taskPause.status') : t(`sections.${value}`);
+  return t(`sections.${value}`);
 }
 
 /* ---------------------------------------------- 筛选条件（DESIGN.md · Filter strip packing / List settings popover）
@@ -164,8 +199,8 @@ const sortField = ref<FieldKey | ''>('');
 const sortDirection = ref<SortDirection>('');
 
 function compareRows(a: Item, b: Item, key: FieldKey, direction: 'ascend' | 'descend'): number {
-  const x = key === 'executor' || key === 'reviewer' ? sectionPeople(a)[key] : key === 'status' ? displayedTaskStatus(a.project, a.status) : String(a[key] ?? '');
-  const y = key === 'executor' || key === 'reviewer' ? sectionPeople(b)[key] : key === 'status' ? displayedTaskStatus(b.project, b.status) : String(b[key] ?? '');
+  const x = key === 'executor' || key === 'reviewer' ? sectionPeople(a)[key] : key === 'status' ? childDisplayStatus(a.project, a.status) : String(a[key] ?? '');
+  const y = key === 'executor' || key === 'reviewer' ? sectionPeople(b)[key] : key === 'status' ? childDisplayStatus(b.project, b.status) : String(b[key] ?? '');
   // 空值（如未填写的实际结束日期）恒排在末尾，不随升降序翻转
   if (!x && y) return 1;
   if (x && !y) return -1;
@@ -203,7 +238,7 @@ const resultRows = computed<Item[]>(() => {
     const value = applied.value[key];
     if (!value) return true;
     if (key === 'law') return sectionRegulations(row).some(law => law.toLowerCase().includes(value.toLowerCase()));
-    const cell = String(key === 'status' ? displayedTaskStatus(row.project, row.status) : row[key] ?? '');
+    const cell = String(key === 'status' ? childDisplayStatus(row.project, row.status) : row[key] ?? '');
     return DATE_KEYS.includes(key) ? cell.slice(0, 10) === value
       : SELECT_KEYS.includes(key) ? cell === value
       : cell.toLowerCase().includes(value.toLowerCase());
@@ -215,13 +250,13 @@ const resultRows = computed<Item[]>(() => {
 });
 
 const page = ref(1);
-const pageSize = ref(10);
+const pageSize = ref(20) /* 2026-12-16 用户裁决：默认 20 条/页 */;
 const pagedRows = computed(() => resultRows.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value));
 watch(resultRows, () => { page.value = 1; });
 
 function cellText(row: Item, key: string): string {
   if (key === 'law') return sectionRegulations(row).join('、') || '—';
-  if (key === 'status' && taskPaused(row.project, row.status)) return t('taskPause.status');
+  if (key === 'status' && childLocked(row.project, row.status)) return t('taskStatus.withdrawn');
   if (key === 'executor' || key === 'reviewer') return sectionPeople(row)[key] || '—';
   const value = String(row[key as keyof Item] ?? '');
   if (ENUM_KEYS.includes(key as FieldKey)) return String(t(`sections.${value}`));
@@ -379,7 +414,7 @@ async function confirmExport() {
         <template #field="{ record, column }">
           <AppStatusTag
             v-if="column.dataIndex === 'status' || column.dataIndex === 'priority'"
-            :role="column.dataIndex === 'priority' ? (record.priority === 'urgent' ? 'danger' : record.priority === 'high' ? 'warning' : record.priority === 'medium' ? 'info' : 'neutral') : statusRole(displayedTaskStatus(record.project, record.status), 'sections')"
+            :role="column.dataIndex === 'priority' ? (record.priority === 'urgent' ? 'danger' : record.priority === 'high' ? 'warning' : record.priority === 'medium' ? 'info' : 'neutral') : statusRole(childDisplayStatus(record.project, record.status), 'sections')"
             :label="cellText(record as Item, String(column.dataIndex))"
           />
           <span v-else-if="column.dataIndex === 'law' && sectionRegulations(record).length > 1" class="regulation-summary">
@@ -389,12 +424,12 @@ async function confirmExport() {
               <a-tag class="regulation-count" size="small" tabindex="0" :aria-label="cellText(record, 'law')">+{{ sectionRegulations(record).length }}</a-tag>
             </a-tooltip>
           </span>
-          <span v-else>{{ cellText(record as Item, String(column.dataIndex)) }}</span><small v-if="column.dataIndex === 'status' && taskPaused(record.project, record.status)" class="pause-reason" :title="`${t('taskPause.previous')}: ${t(`sections.${record.status}`)}`">{{ t('taskPause.reason') }}</small>
+          <span v-else>{{ cellText(record as Item, String(column.dataIndex)) }}</span>
         </template>
         <template #actions="{ record }">
           <div class="row-actions">
             <button type="button" class="row-action" @click="router.push(`/sections/${record.id}`)">{{ t('sections.view') }}</button>
-            <button v-for="action in rowActions(record as Item)" :key="action" type="button" :disabled="taskPaused(record.project, record.status)" :title="taskPaused(record.project, record.status) ? t('taskPause.disabled') : undefined" class="row-action" @click="openEntry(record as Item, action)">{{ t(`sections.${action}`) }}</button>
+            <button v-for="action in rowActions(record as Item)" :key="action" type="button" class="row-action" @click="openEntry(record as Item, action)">{{ t(`sections.${action}`) }}</button>
           </div>
         </template>
         <template #empty>
@@ -405,7 +440,7 @@ async function confirmExport() {
       <AppPagination v-model:current="page" v-model:page-size="pageSize" :total="resultRows.length" />
     </section>
 
-    <ConfirmDialog :visible="!!withdrawId" :title="t('taskWithdrawal.confirm')" @update:visible="!$event && (withdrawId = '')" @confirm="confirmSectionWithdrawal" />
+    <ConfirmDialog :visible="!!withdrawId" :title="t('taskWithdrawal.childConfirm', { name: items.find(row => row.id === withdrawId)?.name || withdrawId })" :description="t('taskWithdrawal.childDescription')" @update:visible="!$event && (withdrawId = '')" @confirm="confirmSectionWithdrawal" />
     <SectionExecutionDrawer v-if="executionOpen && executionRecord" :key="executionId" v-model:visible="executionOpen" :item="executionRecord" />
     <ConfirmDialog
       :visible="exportOpen"
@@ -457,7 +492,6 @@ async function confirmExport() {
 .row-action:focus-visible { outline: 2px solid var(--app-color-primary); outline-offset: 2px; }
 .relationship-tabs { flex: 0 0 100%; min-width: 0; width: 100%; }
 .relationship-tabs :deep(.arco-tabs-content) { display: none; }
-.pause-reason { display: block; color: var(--color-text-3); }
 .row-action:disabled { color: var(--color-text-4); cursor: not-allowed; }
 .regulation-summary { display: inline-flex; align-items: center; gap: var(--mt-ds-space-2); white-space: nowrap; }
 .regulation-count { flex-shrink: 0; font-weight: var(--mt-ds-weight-body); cursor: default; }

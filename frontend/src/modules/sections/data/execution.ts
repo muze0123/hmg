@@ -1,42 +1,86 @@
-import { taskPaused, requireTaskAvailable } from '../../projects/data/suspension';
+import { executionTransaction } from '../../../shared/executionDependencies';
+import { childLocked, requireTaskAvailable } from '../../projects/data/suspension';
+import { validRegulationScope } from '../../projects/data/regulationCatalog';
+import { matchingRegulationTemplates } from '../../templates/data/regulationMatching';
+import { templateRecords } from '../../templates/data/templates';
 import { sectionRegulations } from './regulations';
 import { items, type Item, type SectionEntry } from './items';
-import { MOCK_CURRENT_USER, people, projects } from '../../projects/data/projects';
-import { technicalTasks } from '../../technical/data/technical';
-import { testTasks } from '../../testing/data/testing';
+import { MOCK_CURRENT_USER, people, projects, syncProjectApproval } from '../../projects/data/projects';
+import { technicalTasks, resetSectionTechnicalTasks, syncTechnicalSections } from '../../technical/data/technical';
 import { reports } from '../../reports/data/reports';
 import { certificates } from '../../certificates/data/certificates';
+import { resetExecutionSection, syncExecutionSections } from '../../task-execution/data/workspace';
+import { resetSectionVehicle, syncConfiguredVehicles } from '../../vehicle/data/execution';
 
 // Existing module records provide selectable regulation IDs until a regulation-library API exists.
 export function regulationOptions(): string[] {
   return [...new Set([...items.flatMap(sectionRegulations), ...technicalTasks.map(row => row.regulation),
-    ...testTasks.map(row => row.regulation), ...reports.map(row => row.regulation),
-    ...certificates.value.map(row => row.regulation)])].filter(Boolean).sort();
+    ...reports.map(row => row.regulation), ...certificates.value.map(row => row.regulation)])].filter(Boolean).sort();
 }
 export const taskCode = (type: Item['type']) => type === 'test' ? 'testing' : type;
+/** 账号 ID → 展示人名（时间线 nextActor 用人名体系，与 actor 一致）。 */
+const sectionAccounts = [MOCK_CURRENT_USER, { accountId: 'section-executor', name: people[0]! }, { accountId: 'section-reviewer', name: people[1]! }];
+function nameOf(accountId: string): string {
+  return sectionAccounts.find(account => account.accountId === accountId)?.name ?? accountId;
+}
 export function sectionPeople(item: Item) {
   const task = projects.value.find(task => task.id === item.project)?.subTasks.find(task => task.code === taskCode(item.type));
   const accounts = [MOCK_CURRENT_USER, { accountId: 'section-executor', name: people[0]! }, { accountId: 'section-reviewer', name: people[1]! }];
   const name = (id: string) => accounts.find(account => account.accountId === id)?.name ?? id;
   return { executor: task?.executor || name(item.executor), reviewer: task?.reviewer || name(item.reviewer) };
 }
-export function saveSectionExecution(item: Item, entries: SectionEntry[], submit = true) {
-  if (taskPaused(item.project, item.status)) return false;
-  if (!['pending', 'rejected', 'withdrawn'].includes(item.status)) return false;
+function saveSectionExecutionInternal(item: Item, entries: SectionEntry[], submit = true, tagOwners?: Record<string, string>) {
+  if (childLocked(item.project, item.status)) return false;
+  // 待处理 / 已驳回 / 历史已撤回 / 进行中（含返工）均可保存与重新提交（2026-12-16 裁决：进行中统一开放
+  // 编辑，returnedFromReview 仅数据语义；2026-12-17 二轮修复：原实现仅放行「进行中且返工」，普通进行中
+  // 行从【编辑】进入后保存/提交均被拒并误报「分项状态已变化」）。
+  if (!['pending', 'rejected', 'withdrawn', 'active'].includes(item.status)) return false;
+  const source = projects.value.find(project => project.id === item.project);
+  if (item.type !== 'vehicle') {
+    if (!source || !validRegulationScope(source.regulationRegion ?? '', source.regulationCountry ?? '', source.regulations ?? [])) return false;
+    if (entries.length !== source.regulations!.length || entries.some((entry, index) => entry.law !== source.regulations![index])) return false;
+    if (submit && entries.some(entry => item.entries?.find(existing => existing.law === entry.law)?.template !== entry.template && !matchingRegulationTemplates(templateRecords.value, taskCode(item.type), entry.law).some(template => template.id === entry.template))) return false;
+  }
   const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
-  item.entries = entries.map(row => ({ ...row }));
-  item.executionSubmitted = submit;
-  if (submit) item.status = 'active';
-  if (submit) { item.executedAt = time; item.reviewedAt = ''; }
+  if (tagOwners) item.tagOwners = { ...tagOwners };
+  // 返工重提（2026-12-17 三轮裁决·全部子项重新审批）：已驳回 / 审批中撤回（返工）的行再次提交时，
+  // 对应子项执行记录先按当前配置补齐（懒加载的执行模块可能尚未构建记录，若不补齐会重建为空值记录），
+  // 再整体回到「进行中·返工」（保留已填内容，清空审批意见与审批时间）；随后条目审批结论全部重置为待处理，
+  // 分项进入进行中，待全部子项重新审批通过后由同步链自动升回「审批中」。
+  const rework = submit && (item.status === 'rejected' || (item.status === 'active' && item.returnedFromReview === true));
+  if (rework) {
+    if (item.type === 'technical') { syncTechnicalSections(); resetSectionTechnicalTasks(item.id); }
+    else if (item.type === 'vehicle') { syncConfiguredVehicles(); resetSectionVehicle(item.project); }
+    else {
+      const module = item.type === 'test' ? 'testing' : item.type === 'report' ? 'reports' : 'certificates';
+      syncExecutionSections(module); resetExecutionSection(item.id);
+    }
+  }
+  item.entries = entries.map(row => ({ ...row, approval: rework ? 'pending' : row.approval }));
+  // 已提交标记只增不减：进行中 / 已驳回 / 撤回返工行保存草稿不得回退为未提交，
+  // 否则子项进度与子项审批回写（要求 executionSubmitted）会被清零。
+  item.executionSubmitted = item.executionSubmitted || submit;
+  if (submit) {
+    if (rework) {
+      item.status = 'active';
+    } else {
+      // 非返工提交（首次执行 / 普通进行中编辑）：按子项审批结论推导——全部子项已通过回「审批中」，否则「进行中」。
+      item.status = item.entries.length > 0 && item.entries.every(row => row.approval === 'completed') ? 'reviewing' : 'active';
+    }
+    item.returnedFromReview = false;
+    item.executedAt = time; item.reviewedAt = '';
+  }
   if (submit && !item.handledBy.includes(MOCK_CURRENT_USER.accountId)) item.handledBy.push(MOCK_CURRENT_USER.accountId);
   const parent = projects.value.find(task => task.id === item.project);
   const child = parent?.subTasks.find(task => task.code === taskCode(item.type));
-  if (child) child.status = item.status;
+  if (child) { child.status = item.status; child.returnedFromReview = item.returnedFromReview; }
   if (parent) {
     parent.history ??= [];
     parent.history.push({ id: crypto.randomUUID(), action: submit ? 'execute' : 'draft', actor: MOCK_CURRENT_USER.name, time, taskCodes: [taskCode(item.type)], taskName: parent.name });
     parent.updater = MOCK_CURRENT_USER.name;
     parent.updatedAt = time;
+    // 提交后分项状态可能由「进行中」回到「审批中」（子项全通过），主任务聚合需同步复核。
+    syncProjectApproval(parent);
   }
   return true;
 }
@@ -44,43 +88,79 @@ export function saveSectionExecution(item: Item, entries: SectionEntry[], submit
 export function updateSectionEntryApproval(itemId: string, entryId: string, approval: SectionEntry['approval']) {
   const item = items.find(row => row.id === itemId);
   const entry = item?.entries?.find(row => row.id === entryId);
-  if (!item || taskPaused(item.project, item.status) || !entry || !item.executionSubmitted || item.status !== 'active') return;
+  if (!item || childLocked(item.project, item.status) || !entry || !item.executionSubmitted || item.status !== 'active') return;
   entry.approval = approval;
   if (item.entries?.length && item.entries.every(row => row.approval === 'completed')) {
     item.status = 'reviewing';
-    const child = projects.value.find(task => task.id === item.project)?.subTasks.find(task => task.code === taskCode(item.type));
-    if (child) child.status = 'reviewing';
+    item.returnedFromReview = false;
+    const parent = projects.value.find(task => task.id === item.project);
+    const child = parent?.subTasks.find(task => task.code === taskCode(item.type));
+    if (child) { child.status = 'reviewing'; child.returnedFromReview = false; }
+    if (parent) syncProjectApproval(parent);
   }
 }
 // Section-level approvals are separate from each regulation template's approval.
-export function approveSection(itemId: string) {
+// 2026-12-17 用户裁决：分项审批闭环——详情页审批模式渲染【取消】【驳回】【通过】，意见必填。
+export function approveSection(itemId: string, opinion = '') {
   const item = items.find(row => row.id === itemId);
-  if (!item || taskPaused(item.project, item.status) || item.status !== 'reviewing') return false;
+  if (!item || childLocked(item.project, item.status) || item.status !== 'reviewing') return false;
+  const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
   item.status = 'completed';
-  item.reviewedAt = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
-  item.actual = item.reviewedAt.slice(0, 10);
+  item.reviewedAt = time;
+  item.actual = time.slice(0, 10);
   const parent = projects.value.find(task => task.id === item.project);
+  if (parent) {
+    parent.history ??= [];
+    parent.history.push({ id: crypto.randomUUID(), action: 'approve', actor: MOCK_CURRENT_USER.name, time, taskCodes: [taskCode(item.type)], taskName: parent.name, comment: opinion || undefined });
+    parent.updater = MOCK_CURRENT_USER.name;
+    parent.updatedAt = time;
+  }
   if (!parent) return true;
   const child = parent.subTasks.find(task => task.code === taskCode(item.type));
   if (child) child.status = 'completed';
-  const siblings = items.filter(row => row.project === item.project);
-  if (siblings.length && siblings.every(row => row.status === 'completed')) {
-    parent.sectionApprovalReady = true;
-    parent.status = 'reviewing';
+  // 2026-12-17 用户裁决（三级状态机）：主任务下所有分项任务全部审批通过 → 主任务进入「审批中」。
+  syncProjectApproval(parent);
+  return true;
+}
+export function rejectSection(itemId: string, reason = '') {
+  const item = items.find(row => row.id === itemId);
+  if (!item || childLocked(item.project, item.status) || item.status !== 'reviewing') return false;
+  const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
+  item.status = 'rejected';
+  item.reviewedAt = time;
+  item.actual = '';
+  const parent = projects.value.find(task => task.id === item.project);
+  const child = parent?.subTasks.find(task => task.code === taskCode(item.type));
+  if (child) { child.status = 'rejected'; child.returnedFromReview = false; }
+  if (parent) {
+    parent.history ??= [];
+    parent.history.push({ id: crypto.randomUUID(), action: 'reject', actor: MOCK_CURRENT_USER.name, time, taskCodes: [taskCode(item.type)], taskName: parent.name, comment: reason || undefined, nextActor: nameOf(item.executor) });
+    parent.updater = MOCK_CURRENT_USER.name;
+    parent.updatedAt = time;
+    // 分项被驳回后主任务退出待审批聚合态（返工中）。
+    syncProjectApproval(parent);
   }
   return true;
 }
 
 export function withdrawSection(itemId: string) {
   const item = items.find(row => row.id === itemId);
-  if (!item || taskPaused(item.project, item.status) || item.status !== 'reviewing' || item.executor !== MOCK_CURRENT_USER.accountId) return false;
-  item.status = 'withdrawn';
+  // 2026-12-17 终版裁决：撤回为执行人专属，审批人不可代撤回（审批人仅可审批）。
+  if (!item || childLocked(item.project, item.status) || item.status !== 'reviewing'
+    || item.executor !== MOCK_CURRENT_USER.accountId) return false;
+  const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
+  // 审批中撤回是返工，不是终态：展示为进行中，并保留返工标记开放配置入口。
+  item.status = 'active';
+  item.returnedFromReview = true;
   const parent = projects.value.find(task => task.id === item.project);
   const child = parent?.subTasks.find(task => task.code === taskCode(item.type));
-  if (child) child.status = 'withdrawn';
+  if (child) { child.status = 'active'; child.returnedFromReview = true; }
   if (parent) {
     parent.history ??= [];
-    parent.history.push({ id: crypto.randomUUID(), action: 'withdraw', actor: MOCK_CURRENT_USER.name, time: new Date().toLocaleString('sv-SE'), taskCodes: [taskCode(item.type)], taskName: parent.name });
+    parent.history.push({ id: crypto.randomUUID(), action: 'withdraw', actor: MOCK_CURRENT_USER.name, time, taskCodes: [taskCode(item.type)], taskName: parent.name });
+    syncProjectApproval(parent);
   }
   return true;
 }
+
+export function saveSectionExecution(item: Item, entries: SectionEntry[], submit = true, tagOwners?: Record<string, string>) { return executionTransaction(() => saveSectionExecutionInternal(item, entries, submit, tagOwners)); }

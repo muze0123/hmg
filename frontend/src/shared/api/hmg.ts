@@ -61,7 +61,7 @@ export const formats = ['TEXT','NUMBER','ORDERED','RICH','TABLE'] as const;
 export type Format = typeof formats[number];
 export interface Column { id: string; label: string; format: 'TEXT' | 'NUMBER'; required: boolean }
 export interface Field { id: string; label: string; format: Format; required: boolean; minimum?: number; maximum?: number; maxLength?: number; columns?: Column[] }
-export interface Schema { templateId: string; revision: string; name: string; kind: Kind; regulationId?: string; fields: Field[] }
-export interface TemplateVersion { id: string; published: boolean; schema: Schema }
-export interface TaskNode { id: string; level: 'MAIN'|'SECTION'|'SUBTASK'; kind?: Kind; regulationId?: string; templateVersionId?: string; templateSnapshot?: Schema; executor: string; reviewers: string[]; reviewStep: number; state: string; valuesJson: string; children: TaskNode[] }
-export interface TaskView { id: string; version: number; task: { descendantsPaused?: boolean; name: string; vehicleId: string; workflowVersion: string; root: TaskNode; history: { nodeId: string; action: string; actor: string; comment: string; time: string }[] } }
+export interface Schema { templateId: string; revision: string; name: string; kind: Kind; regulationId?: string; fields: Field[]; referenceVersions?: Partial<Record<Kind, string>> }
+export interface TemplateVersion { id: string; published: boolean; disabled?: boolean; schema: Schema }
+export interface TaskNode { id: string; level: 'MAIN'|'SECTION'|'SUBTASK'; kind?: Kind; regulationId?: string; templateVersionId?: string; templateSnapshot?: Schema; executor: string; reviewers: string[]; reviewStep: number; approvalRound?: number; reworkRequired?: boolean; state: string; valuesJson: string; children: TaskNode[] }
+export interface TaskView { id: string; version: number; task: { descendantsPaused?: boolean; name: string; vehicleId: string; workflowVersion: string; root: TaskNode; history: { nodeId: string; action: string; actor: string; comment: string; time: string; round?: number }[] } }

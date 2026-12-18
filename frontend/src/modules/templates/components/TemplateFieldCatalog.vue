@@ -115,7 +115,7 @@ const leave = usePendingChanges(dirty, saving);
 const keyword = ref('');
 const appliedQuery = ref<CatalogQuery>({});
 const currentPage = ref(1);
-const pageSize = ref(10);
+const pageSize = ref(20) /* 2026-12-16 用户裁决：默认 20 条/页 */;
 const popupProps = {
   autoFitPopupWidth: false,
   autoFitPopupMinWidth: true,

@@ -19,7 +19,7 @@ function value(row: TemplateRecord, key: string): string {
  if (key === 'status') return t(`templates.${text}`);
  if (key === 'regulationType') return t(text === 'basic' ? 'templateEditor.basicRegulation' : 'templateEditor.single');
  if (key === 'baseVersion') return props.records.find(r => r.id === text)?.name || text;
- if (key.startsWith('ref')) { const up = props.records.find(r => r.id === text); return up ? `${up.name}  ${up.version}` : text; }
+ if (key.startsWith('ref')) { const up = props.record.referenceSnapshots?.[key as 'refVehicle' | 'refTechnical' | 'refTesting' | 'refReport'] || props.records.find(r => r.id === text); return up ? `${up.name}  ${up.version}` : text; }
  const prefix = ({region:'regions',country:'countries',vehicleType:'vehicleTypes'} as Record<string,string>)[key];
  if (prefix && te(`templates.${prefix}.${text}`)) return t(`templates.${prefix}.${text}`);
  if (key === 'country' && /^[A-Z]{2}$/.test(text)) return new Intl.DisplayNames([locale.value],{type:'region'}).of(text) || text;
@@ -28,9 +28,9 @@ function value(row: TemplateRecord, key: string): string {
 const configKeys = computed(() => {
  if (props.record.type === 'vehicle') return ['number','name','format','tag','columns'];
  if (props.record.type === 'technical') return ['number','name','format','columns','tag','partsCertificate','vehicle'];
- if (props.record.type === 'testing') return ['number','name','format','columns','technical','note'];
- if (props.record.type === 'report') return ['number','name','format','columns','technical','testing','note'];
- return ['number','name','format','columns','technical','report','note'];
+ if (props.record.type === 'testing') return ['number','name','format','columns','tag','technical','note'];
+ if (props.record.type === 'report') return ['number','name','format','columns','tag','technical','testing','note'];
+ return ['number','name','format','columns','tag','technical','report','note'];
 });
 function configLabel(key: string) { const suffix = ({name: 'configItem', format: 'configFormat'} as Record<string,string>)[key] || key; return t(`templateEditor.${suffix}`); }
 function cell(entry: Entry, key: string): string {

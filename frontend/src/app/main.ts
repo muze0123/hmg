@@ -1,3 +1,4 @@
+import './executionBootstrap';
 import App from './App.vue';
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';

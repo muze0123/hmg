@@ -23,11 +23,16 @@ export interface SectionEntry {
 }
 
 export interface Item {
+  tagOwners?: Record<string, string>;
   creator: string;
   handledBy: string[];
   ccUsers: string[];
   entries?: SectionEntry[];
   executionSubmitted?: boolean;
+  /** 演示种子：生成指定初始状态的技术资料 / 测试记录执行记录（不参与分项状态聚合）。 */
+  demoTaskStatus?: 'pending' | 'submitting' | 'active' | 'rejected' | 'withdrawn';
+  /** 审批中撤回后返回进行中返工；重新提交审批后清除。 */
+  returnedFromReview?: boolean;
 
   id: string;
   project: string;

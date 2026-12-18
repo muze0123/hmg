@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import AppDetailHeader from '../../../design/components/AppDetailHeader.vue';
 import AppDetailList from '../../../design/components/AppDetailList.vue';
 import type { TemplateUsageRecord } from '../data/usage';
 
@@ -34,11 +33,7 @@ const taskFields = computed(() => {
 </script>
 
 <template>
-  <AppDetailHeader
-    ancestor-to="/templates/configuration/usage"
-    :ancestor-label="t('templates.usage')"
-    :current-label="t('templateUsage.detail')"
-  />
+  <!-- 使用记录详情抽屉内容（2026-12-17 用户裁决：由页内子页面改为右侧抽屉） -->
   <template v-if="record">
     <section class="usage-block">
       <h2>{{ t('templateUsage.templateInfo') }}</h2>

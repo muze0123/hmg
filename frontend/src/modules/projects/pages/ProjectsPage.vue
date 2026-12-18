@@ -11,9 +11,9 @@ import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Message, type TableColumnData } from '@arco-design/web-vue';
-import { IconPlus, IconSearch, IconRefresh, IconFilter, IconSettings, IconLeft } from '@arco-design/web-vue/es/icon';
+import { IconSearch, IconRefresh, IconFilter, IconSettings } from '@arco-design/web-vue/es/icon';
 import {
-  projects, MOCK_CURRENT_USER, STATUS_CODES, PRIORITY_CODES, TASK_CODES, TASK_ORCHESTRATIONS, projectStatus, withdrawProject,
+  projects, MOCK_CURRENT_USER, STATUS_CODES, PRIORITY_CODES, TASK_CODES, projectStatus, withdrawProject,
   type Project, type ProjectStatus,
 } from '../data/projects';
 import { useProjectLabels } from '../labels';
@@ -22,27 +22,21 @@ const { t, locale } = useI18n(); const label = useProjectLabels(); const route =
 /* ---------------------------------------------- 路由分区
    /projects            → 列表
    /projects/new       → 列表 + 新建任务抽屉
-   /projects/:id       → 任务详情（只读）
    /projects/:id/edit  → 列表 + 编辑任务抽屉
-   复制为本页内局部态（无路由），打开复制抽屉预填源任务。 */
+   详情由 /projects/:id 独立路由（TaskExecutionPage）承载；复制为本页内局部态（无路由），抽屉保留供后续恢复。 */
 const creating = computed(() => route.path === '/projects/new');
 const editingId = computed(() => (route.path.endsWith('/edit') ? String(route.params.id) : ''));
 const copySource = ref<Project | null>(null);
 const drawerOpen = ref(false);
 const drawerSource = computed(() => copySource.value ?? projects.value.find((p) => p.id === editingId.value) ?? null);
-const showList = computed(() => route.path === '/projects' || creating.value || !!editingId.value);
-const showDetail = computed(() => !!route.params.id && !editingId.value && !creating.value);
-const detailRecord = computed(() => projects.value.find((p) => p.id === route.params.id) ?? null);
-const found = computed(() => !route.params.id || !!detailRecord.value);
 
-function openCreate() { router.push('/projects/new'); }
-function openEdit(id: string) { router.push(`/projects/${id}/edit`); }
 function openCopy(record: Project) { copySource.value = record; }
 
-/* 抽屉开关：路由（/projects/new、/projects/:id/edit）或复制态置 true；关闭后按来源回退路由/清除复制源 */
+/* 抽屉开关：新建 / 编辑路由或复制态置 true；关闭后按来源回退路由 / 清除复制源。
+   编辑路由指向不存在的任务时不打开抽屉（避免以「新建」形态误开）。 */
 watch(
-  () => [route.fullPath, copySource.value] as const,
-  () => { drawerOpen.value = creating.value || !!editingId.value || !!copySource.value; },
+  () => [route.fullPath, copySource.value, drawerSource.value] as const,
+  () => { drawerOpen.value = creating.value || !!copySource.value || (!!editingId.value && !!drawerSource.value); },
   { immediate: true },
 );
 watch(drawerOpen, (open) => {
@@ -53,24 +47,36 @@ watch(drawerOpen, (open) => {
 });
 const executingId = ref('');
 const executionOpen = ref(false);
-function executeTask(record: Project) {
+/* 待提交 = 执行草稿已保存：编辑打开与执行一致的「编辑任务」抽屉（回显 executionDraft），
+   不再编辑主任务基础信息；【执行】仅待处理（已撤回按 2026-12-16 用户裁决只读，仅详情）。 */
+const executionEditing = ref(false);
+function executeTask(record: Project, edit = false) {
   executingId.value = record.id;
+  executionEditing.value = edit;
   executionOpen.value = true;
 }
 
-/* 状态驱动的操作：详情恒显；执行仅待处理；审批中可撤回。
-   待提交显示编辑；新建及复制入口暂时注释，相关处理及抽屉保留以便恢复。
+/* 状态驱动的操作：详情恒显；待处理显示执行；待提交与已驳回显示编辑（已驳回返工后重新提交）。
+   审批中按**身份共存**判定（2026-12-17 用户裁决）：负责人（提交人）可撤回、审批人可审批，
+   两者不互斥——当前用户同时具备两种身份时【撤回】【审批】同显。
+   已撤回仅详情（2026-12-16 用户裁决：主任务撤回后不允许继续执行任务）；
+   新建及复制入口暂时注释，相关处理及抽屉保留以便恢复。
    分项类型任务按派生状态（recordStatus）派发操作。 */
 function rowActions(record: Project): { key: string; label: string; onClick: () => void }[] {
   const status = recordStatus(record);
+  const user = MOCK_CURRENT_USER.name;
   const actions: { key: string; label: string; onClick: () => void }[] = [
     { key: 'view', label: t('projects.view'), onClick: () => router.push(`/projects/${record.id}`) },
   ];
-  if (status === 'pending' || status === 'withdrawn') actions.push({ key: 'execute', label: t('projects.execute'), onClick: () => executeTask(record) });
-  // 恢复待提交任务的编辑入口；其他编辑条件保留注释以便后续调整。
-  // 原条件：status === 'submitting' || status === 'withdrawn' || status === 'rejected'
-  if (status === 'submitting') actions.push({ key: 'edit', label: t('projects.edit'), onClick: () => openEdit(record.id) });
-  if (status === 'reviewing') actions.push({ key: 'withdraw', label: t('taskWithdrawal.action'), onClick: () => requestWithdrawal(record) });
+  if (status === 'pending') actions.push({ key: 'execute', label: t('projects.execute'), onClick: () => executeTask(record) });
+  // 待提交：编辑执行内容（草稿回显），与执行抽屉同构；主任务信息编辑已按 2026-12-16 用户裁决移除。
+  if (status === 'submitting') actions.push({ key: 'edit', label: t('projects.edit'), onClick: () => executeTask(record, true) });
+  // 已驳回：审批驳回后需返工（2026-12-17 用户裁决：已驳回也属于待处理），编辑复用执行抽屉回显并重新提交。
+  if (status === 'rejected') actions.push({ key: 'edit', label: t('projects.edit'), onClick: () => executeTask(record, true) });
+  if (status === 'reviewing') {
+    if (record.owner === user) actions.push({ key: 'withdraw', label: t('taskWithdrawal.action'), onClick: () => requestWithdrawal(record) });
+    if (record.reviewer === user) actions.push({ key: 'review', label: t('projectApproval.review'), onClick: () => router.push({ path: `/projects/${record.id}`, query: { action: 'review' } }) });
+  }
   // 暂停列表复制入口，保留代码供后续恢复。
   // actions.push({ key: 'copy', label: t('projects.copy'), onClick: () => openCopy(record) });
   return actions;
@@ -80,7 +86,7 @@ const withdrawalVisible = ref(false);
 const withdrawalId = ref('');
 const withdrawalRecord = computed(() => projects.value.find(task => task.id === withdrawalId.value));
 function requestWithdrawal(record: Project) {
-  if (recordStatus(record) !== 'reviewing') return;
+  if (recordStatus(record) !== 'reviewing' || record.owner !== MOCK_CURRENT_USER.name) return;
   withdrawalId.value = record.id;
   withdrawalVisible.value = true;
 }
@@ -118,9 +124,9 @@ function recordStatus(record: Project): ProjectStatus {
 }
 
 /* ---------------------------------------------- 筛选条件（DESIGN.md · List settings popover）
-   15 个可选查询字段，顺序即筛选行顺序；首项（任务编号）锁定不可取消/拖拽；
+   16 个可选查询字段，顺序即筛选行顺序；首项（任务编号）锁定不可取消/拖拽；
    车型车辆、优先级、日期及审计字段默认隐藏，由用户按需展开；勾选 / 拖拽 / 恢复默认即时生效。 */
-const FILTER_KEYS = ['id', 'name', 'type', 'brand', 'series', 'model', 'priority', 'status', 'owner', 'creator', 'createdAt', 'deadline', 'actualEnd', 'updater', 'updatedAt'] as const;
+const FILTER_KEYS = ['id', 'name', 'type', 'brand', 'series', 'model', 'priority', 'status', 'owner', 'approver', 'creator', 'createdAt', 'deadline', 'actualEnd', 'updater', 'updatedAt'] as const;
 type FilterKey = (typeof FILTER_KEYS)[number];
 const DEFAULT_VISIBLE_FILTERS: readonly FilterKey[] = ['id', 'name', 'type', 'status', 'owner'];
 const defaultFilterSettings: { key: FilterKey; visible: boolean; disabled: boolean }[] = FILTER_KEYS.map((key) => ({ key, visible: DEFAULT_VISIBLE_FILTERS.includes(key), disabled: key === FILTER_KEYS[0] }));
@@ -130,19 +136,22 @@ const visibleFilterKeys = computed<FilterKey[]>(() => filterSettings.value.filte
 const filterSettingsItems = computed<ColumnSettingsItem[]>(() => filterSettings.value.map((setting) => ({ ...setting, label: t(`projects.${setting.key}`) })));
 const defaultFilterItems = computed<ColumnSettingsItem[]>(() => defaultFilterSettings.map((setting) => ({ ...setting, label: t(`projects.${setting.key}`) })));
 
-const SELECT_FIELDS = new Set<FilterKey>(['type', 'brand', 'series', 'model', 'priority', 'status', 'owner', 'creator', 'updater']);
+const SELECT_FIELDS = new Set<FilterKey>(['type', 'brand', 'series', 'model', 'priority', 'status', 'owner', 'approver', 'creator', 'updater']);
 const DATE_FIELDS = new Set<FilterKey>(['createdAt', 'deadline', 'actualEnd', 'updatedAt']);
 const PERSON_OPTIONS = computed(() => Array.from(new Set(projects.value.flatMap((p) => [p.creator, p.updater, p.owner]))).sort());
+/* 审批人（OpenData 流程配置快照）候选：按现有主任务审批人去重。 */
+const APPROVER_OPTIONS = computed(() => Array.from(new Set(projects.value.map((p) => p.reviewer).filter(Boolean))).sort() as string[]);
 /* 品牌 / 车系 / 车型：从列表数据去重取值，下拉选择并支持输入关键词搜索过滤选项 */
 const VEHICLE_FIELDS = new Set<FilterKey>(['brand', 'series', 'model']);
 function vehicleOptions(key: FilterKey): string[] {
-  return Array.from(new Set(projects.value.map((p) => p[key]).filter(Boolean))).sort();
+  return Array.from(new Set(projects.value.map((p) => String((p as unknown as Record<string, unknown>)[key] ?? '')).filter(Boolean))).sort();
 }
 function filterOptions(key: FilterKey): readonly string[] {
   if (key === 'type') return TASK_CODES;
   if (key === 'priority') return PRIORITY_CODES;
   if (key === 'status') return STATUS_CODES;
   if (key === 'owner' || key === 'creator' || key === 'updater') return PERSON_OPTIONS.value;
+  if (key === 'approver') return APPROVER_OPTIONS.value;
   if (VEHICLE_FIELDS.has(key)) return vehicleOptions(key);
   return [];
 }
@@ -170,11 +179,11 @@ function onFilterSettingsChanged(next: ColumnSettingsItem[]) {
 }
 
 /* ---------------------------------------------- 列设置（DESIGN.md · Column settings popover）
-   15 个数据列；任务编号锁定可见且不可移动、恒为首列并冻结；操作列固定末列冻结右、不进列设置。
-   创建人 / 更新人 / 更新时间 默认隐藏。 */
-const COLUMN_KEYS = ['id', 'name', 'type', 'brand', 'series', 'model', 'priority', 'status', 'owner', 'creator', 'createdAt', 'deadline', 'actualEnd', 'updater', 'updatedAt'] as const;
+   16 个数据列；任务编号锁定可见且不可移动、恒为首列并冻结；操作列固定末列冻结右、不进列设置。
+   默认隐藏：审批人 / 创建人 / 更新人 / 更新时间。 */
+const COLUMN_KEYS = ['id', 'name', 'type', 'brand', 'series', 'model', 'priority', 'status', 'owner', 'approver', 'creator', 'createdAt', 'deadline', 'actualEnd', 'updater', 'updatedAt'] as const;
 type ColumnKey = (typeof COLUMN_KEYS)[number];
-const COLUMN_WIDTHS: Record<ColumnKey | 'actions', number> = { id: 150, name: 300, type: 240, brand: 120, series: 120, model: 120, priority: 120, status: 120, owner: 120, creator: 120, createdAt: 170, deadline: 140, actualEnd: 160, updater: 120, updatedAt: 170, actions: 168 };
+const COLUMN_WIDTHS: Record<ColumnKey | 'actions', number> = { id: 150, name: 300, type: 240, brand: 120, series: 120, model: 120, priority: 120, status: 120, owner: 120, approver: 120, creator: 120, createdAt: 170, deadline: 140, actualEnd: 160, updater: 120, updatedAt: 170, actions: 168 };
 const DEFAULT_VISIBLE_COLUMNS: readonly ColumnKey[] = ['id', 'name', 'type', 'brand', 'series', 'model', 'priority', 'status', 'owner', 'createdAt', 'deadline', 'actualEnd'];
 const defaultColumnSettings: { key: ColumnKey; visible: boolean; disabled: boolean }[] = COLUMN_KEYS.map((key) => ({ key, visible: DEFAULT_VISIBLE_COLUMNS.includes(key), disabled: key === 'id' }));
 const columnSettings = ref(defaultColumnSettings.map((setting) => ({ ...setting })));
@@ -190,7 +199,21 @@ function sortValue(record: Project, key: ColumnKey): string {
   if (key === 'type') return taskTypeText(record);
   if (key === 'priority') return label(record.priority);
   if (key === 'status') return label(recordStatus(record));
-  return String(record[key] ?? '');
+  if (key === 'approver') return String(record.reviewer ?? '');
+  return String((record as unknown as Record<string, unknown>)[key] ?? '');
+}
+/* 空值（空串 / 占位「- -」，如未填写的实际结束日期、未配置任务类型）恒排末尾，不随升降序翻转
+   （2026-12-17 复核修复：原实现空值随升降序排到首/尾两端；与分项管理 compareRows 口径一致）。 */
+function compareSort(left: Project, right: Project, key: ColumnKey, direction: 'ascend' | 'descend'): number {
+  const x = sortValue(left, key);
+  const y = sortValue(right, key);
+  const xEmpty = !x || x === '- -';
+  const yEmpty = !y || y === '- -';
+  if (xEmpty && yEmpty) return 0;
+  if (xEmpty) return 1;
+  if (yEmpty) return -1;
+  const result = collator.value.compare(x, y);
+  return direction === 'descend' ? -result : result;
 }
 function handleSorterChange(dataIndex: unknown, direction: unknown) {
   const isDataColumn = (COLUMN_KEYS as readonly unknown[]).includes(dataIndex);
@@ -208,9 +231,10 @@ const tableColumns = computed<TableColumnData[]>(() => {
   const dataColumns = columnSettings.value.filter((setting) => setting.visible).map((setting, index): TableColumnData => ({
     title: t(`projects.${setting.key}`),
     dataIndex: setting.key,
-    slotName: ['id', 'name', 'type', 'priority', 'status'].includes(setting.key) ? setting.key : undefined,
+    slotName: ['id', 'name', 'type', 'priority', 'status', 'approver'].includes(setting.key) ? setting.key : undefined,
     width: COLUMN_WIDTHS[setting.key],
-    sortable: { sortDirections: ['ascend', 'descend'], sorter: () => 0 },
+    // 受控排序箭头：列设置重算 columns 时保持当前排序指示（数据层已按 sortState 排序，表格内不再二次排序）。
+    sortable: { sortDirections: ['ascend', 'descend'], sortOrder: sortState.value?.key === setting.key ? sortState.value.direction : '', sorter: () => 0 },
     ...(index === 0 ? { fixed: 'left' as const } : {}),
   }));
   return [...dataColumns, { title: t('projects.actions'), dataIndex: 'actions', slotName: 'actions', width: COLUMN_WIDTHS.actions, fixed: 'right' as const }];
@@ -224,14 +248,28 @@ function overdueDays(record: Project): number {
 }
 const horizontalWidth = computed(() => tableColumns.value.reduce((total, column) => total + Number(column.width ?? 150), 0));
 
-const relationshipTabs = ['all', 'pending', 'handled', 'created', 'cc'] as const;
+const relationshipTabs = ['all', 'pending', 'handled', 'created', 'participated', 'cc'] as const;
 type RelationshipTab = typeof relationshipTabs[number];
 const activeRelationship = ref<RelationshipTab>('all');
 function matchesRelationship(record: Project, tab: RelationshipTab): boolean {
   const user = MOCK_CURRENT_USER.name;
-  if (tab === 'pending') return record.owner === user && ['pending', 'submitting', 'active', 'reviewing', 'rejected'].includes(recordStatus(record));
+  if (tab === 'pending') {
+    const status = recordStatus(record);
+    // 待我处理（2026-12-17 用户裁决，含当日补充「已驳回也需去处理」）：三类——
+    // ① 待处理：当前用户为负责人，去【执行】；
+    // ② 已驳回：当前用户为负责人，驳回后返工，去【编辑】重新提交；
+    // ③ 审批中：当前用户为审批人，去【审批】。
+    // 待提交（草稿）、审批中仅负责人（可撤回）、进行中及终态（已完成/已撤回/已作废）不纳入待办。
+    if (status === 'pending') return record.owner === user;
+    if (status === 'rejected') return record.owner === user;
+    if (status === 'reviewing') return record.reviewer === user;
+    return false;
+  }
   if (tab === 'handled') return !!record.handledBy?.includes(user);
   if (tab === 'created') return record.creator === user;
+  // 我参与的：当前用户是负责人 / 执行人 / 审核人或子项执行人 / 审核人（不叠加视角判定，参与即计数）
+  if (tab === 'participated') return record.owner === user
+    || record.subTasks.some(task => task.executor === user || task.reviewer === user);
   if (tab === 'cc') return !!record.ccUsers?.includes(user);
   return true;
 }
@@ -241,57 +279,30 @@ const filtered = computed(() => projects.value.filter((p) => matchesRelationship
   const v = applied.value[k];
   if (!v) return true;
   if (k === 'type') return taskTypes(p).includes(v);
-  if (DATE_FIELDS.has(k)) return String(p[k]).startsWith(v);
+  if (DATE_FIELDS.has(k)) return String((p as unknown as Record<string, unknown>)[k] ?? '').startsWith(v);
   if (SELECT_FIELDS.has(k)) {
-    const cell = k === 'status' ? String(recordStatus(p)) : String(p[k]);
+    const cell = k === 'status' ? String(recordStatus(p)) : k === 'approver' ? String(p.reviewer ?? '') : String((p as unknown as Record<string, unknown>)[k] ?? '');
     return cell === v;
   }
-  return String(p[k]).toLowerCase().includes(v.toLowerCase());
+  return String((p as unknown as Record<string, unknown>)[k] ?? '').toLowerCase().includes(v.toLowerCase());
 })));
 const sortedRows = computed<Project[]>(() => {
   const rows = [...filtered.value];
   if (!sortState.value) return rows;
   const { key, direction } = sortState.value;
-  const compare = collator.value.compare;
-  return rows.sort((left, right) => (direction === 'ascend' ? 1 : -1) * compare(sortValue(left, key), sortValue(right, key)));
+  return rows.sort((left, right) => compareSort(left, right, key, direction));
 });
-const pageSize = ref(10);
+const pageSize = ref(20) /* 2026-12-16 用户裁决：默认 20 条/页 */;
+/* 数据变更（撤回 / 审批 / 驳回等写入）或筛选导致总数缩小时，把页码收敛到有效范围，避免停留在空页。 */
+watch(() => sortedRows.value.length, (total) => {
+  const maxPage = Math.max(1, Math.ceil(total / pageSize.value));
+  if (page.value > maxPage) page.value = maxPage;
+});
 const pagedRows = computed(() => sortedRows.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value));
-const subColumns = computed<TableColumnData[]>(() => [
-  { title: t('projects.name'), dataIndex: 'code', slotName: 'code' },
-  { title: t('projects.status'), dataIndex: 'status', slotName: 'status' },
-  { title: t('projects.executor'), dataIndex: 'executor' },
-  { title: t('projects.reviewer'), dataIndex: 'reviewer' },
-  { title: t('projects.target'), dataIndex: 'target' },
-  { title: t('projects.template'), dataIndex: 'template' },
-]);
-const detailFields = computed<[string, string][]>(() => {
-  const r = detailRecord.value;
-  if (!r) return [];
-  return [
-    ['name', r.name],
-    ['type', taskTypeText(r)],
-    ['brand', r.brand || '—'],
-    ['series', r.series || '—'],
-    ['model', r.model || '—'],
-    ['priority', label(r.priority)],
-    ['status', label(recordStatus(r))],
-    ['owner', r.owner],
-    ['creator', r.creator],
-    ['createdAt', r.createdAt],
-    ['deadline', r.deadline || '—'],
-    ['actualEnd', r.actualEnd || '—'],
-    ['updater', r.updater],
-    ['updatedAt', r.updatedAt],
-    ['taskCreate.description', r.description || '—'],
-    ['taskCreate.orchestration', r.orchestrationId ? (TASK_ORCHESTRATIONS.find((o) => o.id === r.orchestrationId)?.name ?? r.orchestrationId) : '—'],
-  ];
-});
 </script>
 <template>
 <section class="projects-page">
-<!-- 任务列表：筛选 + 数据列表（含工具栏与列设置），新建任务 / 编辑任务通过抽屉承载 -->
-<template v-if="showList">
+<!-- 任务列表：筛选 + 数据列表（含工具栏与列设置）；新建 / 编辑任务抽屉与详情（/projects/:id，TaskExecutionPage）分路由承载 -->
   <form class="filters app-filter-strip" @submit.prevent="applyFilters">
     <a-tabs v-model:active-key="activeRelationship" class="relationship-tabs"><a-tab-pane v-for="tab in relationshipTabs" :key="tab" :title="`${t(`projectRelations.${tab}`)} (${relationshipCounts[tab]})`" /></a-tabs>
     <div v-for="key in visibleFilterKeys" :key="key" class="app-filter-unit">
@@ -347,11 +358,9 @@ const detailFields = computed<[string, string][]>(() => {
     </div>
   </form>
   <section class="list-panel" role="region" :aria-label="t('projects.title')">
+    <!-- 新建任务入口暂停：工作台快捷入口已移除，列表不显示新建按钮；/projects/new 路由与新建任务抽屉保留供后续恢复。 -->
     <div class="list-toolbar">
       <h2 class="list-title">{{ t('projectList.title') }}</h2>
-      <!-- 暂停新建任务入口，保留代码供后续恢复。
-      <a-button type="primary" @click="openCreate"><template #icon><IconPlus /></template>{{ t('projects.new') }}</a-button>
-      -->
       <ColumnSettingsPopover
         v-model:visible="columnSettingsOpen"
         :items="columnSettingsItems"
@@ -374,39 +383,16 @@ const detailFields = computed<[string, string][]>(() => {
         <template #type="{record}"><span class="task-type-cell">{{ taskTypeText(record) }}</span></template>
         <template #priority="{record}"><AppStatusTag :role="priorityRole(record.priority)" :label="label(record.priority)"/></template>
         <template #status="{record}"><AppStatusTag :role="statusRole(recordStatus(record), 'projects')" :label="label(recordStatus(record))"/></template>
+        <template #approver="{record}">{{ record.reviewer || '- -' }}</template>
         <template #actions="{record}"><a-space><a v-for="a in rowActions(record)" :key="a.key" class="row-action" role="button" tabindex="0" @click="a.onClick" @keyup.enter="a.onClick">{{ a.label }}</a></a-space></template>
         <template #empty>{{ t('projects.empty') }}</template>
       </a-table>
     </div>
     <AppPagination v-model:current="page" v-model:page-size="pageSize" :total="sortedRows.length" />
   </section>
-</template>
 
-<!-- 任务详情（只读，DESIGN.md · 详情子页面：顶部返回 + 面包屑，基础信息 + 分项任务只读表格） -->
-<template v-else-if="showDetail && found">
-  <header class="detail-bar">
-    <a-button type="text" class="detail-back" @click="router.push('/projects')"><IconLeft />{{ t('projects.back') }}</a-button>
-    <a-breadcrumb class="detail-crumb"><a-breadcrumb-item>{{ t('projects.title') }}</a-breadcrumb-item><a-breadcrumb-item class="is-current">{{ detailRecord!.name }}</a-breadcrumb-item></a-breadcrumb>
-  </header>
-  <div class="detail-card">
-    <h2>{{ t('projects.base') }}</h2>
-    <dl class="app-detail-list">
-      <div v-for="(field, i) in detailFields" :key="i"><dt class="app-detail-label">{{ t(field[0]) }}</dt><dd>{{ field[1] }}</dd></div>
-    </dl>
-  </div>
-  <div v-if="detailRecord!.type === 'section'" class="detail-card">
-    <h2>{{ t('projects.content') }}</h2>
-    <a-table row-key="code" :columns="subColumns" :data="detailRecord!.subTasks" :pagination="false" :bordered="false" :stripe="false">
-      <template #code="{record}">{{ label(record.code) }}</template>
-      <template #status="{record}"><AppStatusTag :role="statusRole(record.status, 'projects')" :label="label(record.status)"/></template>
-    </a-table>
-  </div>
-</template>
-
-<a-empty v-else-if="showDetail && !found" :description="t('projects.missing')" />
-
-<ConfirmDialog v-model:visible="withdrawalVisible" :title="t('taskWithdrawal.confirm')" :description="t('taskWithdrawal.description', { name: withdrawalRecord?.name || '' })" :ok-text="t('taskWithdrawal.action')" @confirm="confirmWithdrawal" />
-<TaskExecutionDrawer v-if="executionOpen" v-model:visible="executionOpen" :task-id="executingId" />
+<ConfirmDialog v-model:visible="withdrawalVisible" :title="t('taskWithdrawal.confirm', { name: withdrawalRecord?.name || '' })" :description="t('taskWithdrawal.description')" :ok-text="t('taskWithdrawal.action')" @confirm="confirmWithdrawal" />
+<TaskExecutionDrawer v-if="executionOpen" v-model:visible="executionOpen" :task-id="executingId" :edit="executionEditing" />
 <TaskCreateDrawer
   v-model:visible="drawerOpen"
   :copy-source="copySource"
@@ -437,18 +423,6 @@ a { color: rgb(var(--primary-6)); text-decoration: none; }
 .list-panel :deep(.arco-table-tr:hover .arco-table-td) { background: var(--color-fill-1); }
 .row-action { color: rgb(var(--primary-6)); cursor: pointer; font-size: 14px; line-height: 22px; }
 .row-action:hover { color: rgb(var(--primary-5)); }
-
-/* 详情子页面（DESIGN.md · 详情子页面 + 只读 Summary list） */
-.detail-bar { display: flex; align-items: center; gap: var(--mt-ds-space-2); margin-bottom: var(--mt-ds-space-3); }
-.detail-back { display: inline-flex; align-items: center; gap: 4px; color: var(--color-text-3); padding: 0; }
-.detail-back:hover { color: rgb(var(--primary-6)); }
-.detail-crumb { font-size: 14px; line-height: 22px; }
-.detail-crumb :deep(.arco-breadcrumb-item) { color: var(--color-text-3); }
-.detail-crumb :deep(.arco-breadcrumb-item.is-current) { color: var(--color-text-1); font-weight: 600; }
-.detail-card { padding: var(--mt-ds-space-4); background: var(--mt-ds-surface); border-radius: var(--mt-ds-control-radius); margin-bottom: var(--mt-ds-space-3); }
-.detail-card h2 { margin: 0 0 var(--mt-ds-space-4); font-size: var(--mt-ds-font-title); line-height: var(--mt-ds-line-title); font-weight: var(--mt-ds-weight-title); }
-.detail-card :deep(.arco-table-th) { background: var(--app-table-header); }
-.detail-card :deep(.arco-table-td) { background: var(--mt-ds-surface); }
 
 .task-id-link { color: var(--color-text-1); font-weight: var(--mt-ds-weight-body); }
 .task-id-link:hover, .task-id-link:focus-visible { color: rgb(var(--primary-6)); }

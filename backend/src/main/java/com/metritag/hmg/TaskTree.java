@@ -25,7 +25,11 @@ public class TaskTree {
  public enum State { PENDING, SUBMITTING, ACTIVE, REVIEWING, REJECTED, COMPLETED, WITHDRAWN, VOIDED }
  public enum Level { MAIN, SECTION, SUBTASK }
  public enum Kind { VEHICLE, TECHNICAL, TESTING, REPORT, CERTIFICATE }
- public record History(String nodeId, String action, String actor, String comment, Instant time) {}
+ public record History(String nodeId, String action, String actor, String comment, Instant time, int round) {
+  public History(String nodeId, String action, String actor, String comment, Instant time) {
+   this(nodeId, action, actor, comment, time, 1);
+  }
+ }
 
  /** Front-end canonical status codes (shared/taskLifecycle.ts), lower case. */
  public enum FrontendStatus { PENDING, SUBMITTING, ACTIVE, REVIEWING, COMPLETED, REJECTED, WITHDRAWN, VOIDED }
@@ -39,6 +43,8 @@ public class TaskTree {
   public String executor;
   public List<String> reviewers = new ArrayList<>();
   public int reviewStep;
+  public int approvalRound = 1;
+  public boolean reworkRequired;
   public State state = State.PENDING;
   public String valuesJson = "{}";
   public TemplateSchema templateSnapshot;
@@ -51,11 +57,11 @@ public class TaskTree {
   public String approvalId;
  }
 
+ /** Read-only gate while the main task is withdrawn; no paused state exists any more. */
  public boolean isPaused(Node node) {
-  return node != null && node != root && (descendantsPaused || root.state == State.WITHDRAWN)
-   && node.state != State.COMPLETED && node.state != State.VOIDED;
+  return node != null && node != root && (descendantsPaused || root.state == State.WITHDRAWN);
  }
- public void requireAvailable(Node node) { require(!isPaused(node), "Main task withdrawn; task is paused"); }
+ public void requireAvailable(Node node) { require(!isPaused(node), "Main task withdrawn; task is read-only"); }
  public Node node(String id) { return find(root, id); }
  private Node find(Node current, String id) {
   if (current.id.equals(id)) return current;
@@ -69,6 +75,7 @@ public class TaskTree {
  /** Enter the editable draft state. Gives the front-end "submitting" a real business action. */
  public void submitDraft(Node node, String actor) {
   requireAvailable(node);
+  requireDependencies(node);
   require(node.executor.equals(actor), "Only the assigned executor may start submission");
   require(node.state == State.ACTIVE || node.state == State.REJECTED || node.state == State.WITHDRAWN,
    "Only an editable task may enter draft submission");
@@ -78,7 +85,17 @@ public class TaskTree {
 
  public void submit(Node node, String actor) {
   requireAvailable(node);
+  requireDependencies(node);
   require(node.executor.equals(actor), "Only the assigned executor may submit");
+  if (node.level == Level.SECTION && node.reworkRequired) {
+   node.approvalRound = Math.max(1,node.approvalRound) + 1;
+   for (Node child : node.children) if (child.state != State.VOIDED) {
+    reopen(child, actor); invalidateDependents(child, actor);
+   }
+   node.reworkRequired = false; node.state = State.ACTIVE;
+   record(node, "REWORK", actor, "All subtasks require approval in the new round");
+   return;
+  }
   require(node.state == State.ACTIVE || node.state == State.REJECTED || node.state == State.SUBMITTING
    || node.state == State.WITHDRAWN, "Task cannot be submitted");
   if (node.level != Level.SUBTASK) {
@@ -92,15 +109,25 @@ public class TaskTree {
   record(node, "SUBMIT", actor, "");
  }
 
- /** Executor recalls a submitted/reviewing task. Approved history is preserved. */
+ /**
+  * Executor recalls a submitted task. The main task gates its descendants read-only
+  * (withdrawn); a section/subtask withdrawal returns to ACTIVE as rework so it can be
+  * edited and resubmitted. Approved history is preserved.
+  */
  public void withdraw(Node node, String actor) {
   requireAvailable(node);
   require(node.executor.equals(actor), "Only the assigned executor may withdraw");
   require(node.state == State.REVIEWING || node.state == State.SUBMITTING,
    "Only a submitted task may be withdrawn");
   require(node.reviewStep == 0, "A task with approvals cannot be withdrawn");
-  node.state = State.WITHDRAWN;
-  if (node == root) descendantsPaused = true;
+  if (node == root) {
+   node.state = State.WITHDRAWN;
+   descendantsPaused = true;
+  } else {
+   node.state = State.ACTIVE;
+   if (node.level == Level.SECTION) node.reworkRequired = true;
+   else node.approvalRound = Math.max(1,node.approvalRound) + 1;
+  }
   node.approvalId = null;
   record(node, "WITHDRAW", actor, "");
  }
@@ -117,11 +144,13 @@ public class TaskTree {
 
  public void review(Node node, String actor, boolean approve, String comment) {
   requireAvailable(node);
+  requireDependencies(node);
   require(node.state == State.REVIEWING, "Task is not under review");
   require(node.reviewers.get(node.reviewStep).equals(actor), "Not the current reviewer");
   require(approve || (comment != null && !comment.isBlank()), "Rejection requires a reason");
   if (!approve) {
    node.state = State.REJECTED;
+   node.reworkRequired = node.level == Level.SECTION;
    node.approvalId = null;
   } else if (++node.reviewStep == node.reviewers.size()) {
    node.state = State.COMPLETED;
@@ -141,13 +170,14 @@ public class TaskTree {
  public void platformReview(Node node, String actor, boolean approve, String comment,
                             String instanceId, String approvalId, String revision) {
   requireAvailable(node);
+  requireDependencies(node);
   require(node.state == State.REVIEWING, "Task is not under review");
   require(node.workflowInstanceId != null && node.workflowInstanceId.equals(instanceId), "Workflow instance mismatch");
   require(node.approvalId != null && node.approvalId.equals(approvalId), "Approval id mismatch or stale callback");
   require(node.workflowRevision != null && node.workflowRevision.equals(revision), "Workflow revision mismatch");
   require(actor != null && !actor.isBlank(), "Callback actor is required");
   require(approve || (comment != null && !comment.isBlank()), "Rejection requires a reason");
-  if (!approve) { node.state = State.REJECTED; node.approvalId = null; }
+  if (!approve) { node.state = State.REJECTED; node.reworkRequired = node.level == Level.SECTION; node.approvalId = null; }
   else { node.state = State.COMPLETED; node.approvalId = null; }
   record(node, approve ? "PLATFORM_APPROVE" : "PLATFORM_REJECT", actor, comment);
   if (node.state == State.COMPLETED && node != root) advanceParent(root, node);
@@ -161,7 +191,7 @@ public class TaskTree {
    && node.workflowRevision != null && node.workflowRevision.equals(revision);
  }
 
- private String approvalId(Node node) { return id + "/" + node.id + "/" + node.reviewStep; }
+ private String approvalId(Node node) { return id + "/" + node.id + "/" + Math.max(1, node.approvalRound) + "/" + node.reviewStep; }
 
  private void advanceParent(Node current, Node completed) {
   if (current.children.contains(completed)) {
@@ -177,8 +207,57 @@ public class TaskTree {
   for (Node child : current.children) advanceParent(child, completed);
  }
 
+ public List<Node> allNodes() {
+  List<Node> result = new ArrayList<>(); collect(root, result); return result;
+ }
+ private void collect(Node node, List<Node> result) {
+  result.add(node); for (Node child : node.children) collect(child, result);
+ }
+ public void requireDependencies(Node target) {
+  if (target.level != Level.SUBTASK || target.templateSnapshot == null) return;
+  for (var reference : target.templateSnapshot.referenceVersions().entrySet()) {
+   var matches = allNodes().stream().filter(source -> source.level == Level.SUBTASK
+    && source.kind == reference.getKey()
+    && reference.getValue().equals(source.templateVersionId)
+    && (source.kind == Kind.VEHICLE || java.util.Objects.equals(source.regulationId, target.regulationId))).toList();
+   require(matches.size() == 1 && matches.getFirst().state == State.COMPLETED, "Referenced task is not approved or is ambiguous");
+  }
+ }
+ private void reopen(Node node, String actor) {
+  node.approvalRound = Math.max(1, node.approvalRound) + 1;
+  node.state = State.ACTIVE; node.reviewStep = 0; node.approvalId = null;
+  record(node, "REWORK", actor, "Previous values and approval history retained");
+  reopenParents(root, node);
+ }
+ private void reopenParents(Node parent, Node target) {
+  if (parent.children.contains(target)) {
+   if (parent.state != State.VOIDED && parent.state != State.WITHDRAWN && parent.state != State.REJECTED) {
+    if (parent.state == State.COMPLETED || parent.state == State.REVIEWING) parent.approvalRound = Math.max(1,parent.approvalRound) + 1;
+    parent.state = State.ACTIVE; parent.approvalId = null; parent.reviewStep = 0;
+   }
+   return;
+  }
+  for (Node child : parent.children) {
+   if (find(child, target.id) != null) { reopenParents(child, target); reopenParents(root, child); return; }
+  }
+ }
+ private void invalidateDependents(Node source, String actor) {
+  var queue = new java.util.ArrayDeque<Node>(); queue.add(source);
+  var visited = new java.util.HashSet<String>(); visited.add(source.id);
+  while (!queue.isEmpty()) {
+   Node upstream = queue.remove();
+   for (Node target : allNodes()) {
+    if (target.level != Level.SUBTASK || target.state == State.VOIDED || target.templateSnapshot == null || visited.contains(target.id)) continue;
+    String reference = target.templateSnapshot.referenceVersions().get(upstream.kind);
+    if (reference == null || !reference.equals(upstream.templateVersionId)
+     || upstream.kind != Kind.VEHICLE && !java.util.Objects.equals(upstream.regulationId, target.regulationId)) continue;
+    visited.add(target.id); reopen(target, actor); queue.add(target);
+   }
+  }
+ }
+
  public void record(Node node, String action, String actor, String comment) {
-  history.add(new History(node.id, action, actor, comment, Instant.now()));
+  history.add(new History(node.id, action, actor, comment, Instant.now(), Math.max(1, node.approvalRound)));
  }
  public static void require(boolean condition, String message) {
   if (!condition) throw new BusinessException(message);
@@ -197,8 +276,8 @@ public class TaskTree {
   */
  public static FrontendStatus aggregateStatus(List<FrontendStatus> statuses) {
   if (statuses == null || statuses.isEmpty()) return FrontendStatus.PENDING;
-  for (FrontendStatus candidate : List.of(FrontendStatus.COMPLETED, FrontendStatus.REVIEWING,
-    FrontendStatus.PENDING, FrontendStatus.SUBMITTING, FrontendStatus.WITHDRAWN, FrontendStatus.VOIDED)) {
+  for (FrontendStatus candidate : List.of(FrontendStatus.COMPLETED,
+    FrontendStatus.PENDING, FrontendStatus.WITHDRAWN, FrontendStatus.VOIDED)) {
    if (statuses.stream().allMatch(value -> value == candidate)) return candidate;
   }
   return FrontendStatus.ACTIVE;

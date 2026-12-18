@@ -411,6 +411,40 @@ body .arco-textarea-wrapper.arco-textarea-disabled {
 /* Dialog 内边距为 20px（DESIGN.md · Dialog：Padding 20px）；Arco 页脚只留 16px 底边距，补齐 4px */
 .arco-modal .arco-modal-footer { padding-bottom: 20px; }
 
+/* ---------------------------------------------------------------- 关闭按钮（2026-12-16 用户裁决，全局统一） */
+/* 弹窗与抽屉右上角【x】统一规格：32×32 方形热区（对齐 --mt-ds-control-height）、14px 图标、
+   默认次级文字色；hover 时方形 Fill-2 背景（非圆形高亮），与导航图标按钮同色规则。
+   覆盖 Arco 原生小热区字符按钮（modal 默认 12px 字符）与 ConfirmDialog 自有 .mt-confirm-close。 */
+.arco-modal .arco-modal-close-btn,
+.arco-drawer .arco-drawer-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  border-radius: 4px;
+  color: var(--mt-ds-text-secondary);
+  font-size: 14px;
+  transition: background-color 0.15s, color 0.15s;
+}
+.arco-modal .arco-modal-close-btn:hover,
+.arco-drawer .arco-drawer-close-btn:hover {
+  background: var(--color-fill-2);
+  color: var(--color-text-1);
+}
+/* 模态头部标题与关闭钮共存时保持既有 24px 安全距；关闭钮自身不再依赖负 margin */
+.arco-modal .arco-modal-close-btn { margin-left: 8px; }
+.app-confirm-dialog .mt-confirm-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+  color: var(--mt-ds-text-secondary);
+  font-size: 14px;
+}
+.app-confirm-dialog .mt-confirm-close:hover { background: var(--color-fill-2); color: var(--color-text-1); }
+
 /* ---------------------------------------------------------------- 分页控件 */
 /* 列表页脚：每页条数与跳至输入框同为白色业务表面（与筛选控件同一套表面规则），
    翻页按钮可选时白底、禁用时 Fill-2 灰底。两块列表页共用，避免各自漂移。 */
@@ -621,6 +655,18 @@ body .arco-textarea-wrapper.arco-textarea-disabled {
 .audit-drawer .arco-drawer .arco-input-wrapper:focus-within,
 .audit-drawer .arco-drawer .arco-select-view.arco-select-view-focus { border-color: var(--app-accent); }
 .audit-drawer .slide-right-drawer-leave-active { transition-timing-function: linear; }
+
+/* ---------------------------------------------------------------- 使用记录详情抽屉 */
+/* 只读业务抽屉，与 .audit-drawer 同构：Fill-1 灰画布 + 56px 白头部，16px 内边距与间距，
+   body 内为白色内容卡（.usage-block），掩层点击 / Esc 直接关闭，线性右滑出。 */
+.usage-drawer .arco-drawer { background: var(--app-fill-1); }
+.usage-drawer .arco-drawer-header { height: 56px; background: var(--app-surface); }
+.usage-drawer .arco-drawer-title { font-size: 16px; font-weight: 600; line-height: 24px; }
+.usage-drawer .arco-drawer-body {
+  display: flex; flex-direction: column; gap: 16px;
+  padding: 16px; overflow-y: auto;
+}
+.usage-drawer .slide-right-drawer-leave-active { transition-timing-function: linear; }
 
 /* ---------------------------------------------------------------- 资料填写单元格抽屉 */
 /* 与 .audit-drawer 同构的业务抽屉壳（DESIGN.md · Drawer / Business-drawer surface）：

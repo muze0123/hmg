@@ -12,4 +12,9 @@ public class TemplateController {
  @PostMapping @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
  public TemplateService.View create(@Valid @RequestBody TemplateSchema schema,Authentication auth) { return service.create(schema,Actor.from(auth)); }
  @PostMapping("/{id}/publish") public TemplateService.View publish(@PathVariable String id,Authentication auth) { return service.publish(id,Actor.from(auth)); }
+ public record Availability(boolean enabled) {}
+ @PostMapping("/{id}/availability") public TemplateService.View availability(@PathVariable String id, @RequestBody Availability input, Authentication auth) { return service.availability(id,input.enabled(),Actor.from(auth)); }
+ @DeleteMapping("/{id}") @ResponseStatus(org.springframework.http.HttpStatus.NO_CONTENT)
+ public void delete(@PathVariable String id, Authentication auth) { service.delete(id,Actor.from(auth)); }
+
 }

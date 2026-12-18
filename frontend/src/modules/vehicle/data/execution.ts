@@ -1,5 +1,6 @@
-import { taskPaused, requireTaskAvailable } from '../../projects/data/suspension';
-import { projects, MOCK_CURRENT_USER, type Project, type SubTask, type TaskHistoryEvent } from '../../projects/data/projects';
+import { executionTransaction, snapshotReferences, pendingDependencies, requireDependencies, requireWritablePrevious, startExecutionRound, invalidateDependents, registerDependencyProvider, type DependencyRecord } from '../../../shared/executionDependencies';
+import { childLocked, requireTaskAvailable } from '../../projects/data/suspension';
+import { projects, MOCK_CURRENT_USER, syncProjectApproval, type Project, type SubTask, type TaskHistoryEvent } from '../../projects/data/projects';
 import { templateRecords, type TemplateRecord } from '../../templates/data/templates';
 import { items } from '../../sections/data/items';
 import { saveVehicle, vehicleRecords, type Vehicle } from './vehicle';
@@ -14,7 +15,7 @@ export function vehicleTemplateValid(template: TemplateRecord | undefined): temp
 }
 
 export function createVehicleTask(project: Project, child: SubTask, template: TemplateRecord): Vehicle {
-  const snapshot = clone(template);
+  const snapshot = snapshotReferences(template, templateRecords.value);
   const record: Vehicle = {
     id: `${project.id}-vehicle`, projectId: project.id, name: project.name, priority: project.priority,
     status: child.status, createdAt: project.createdAt, start: project.updatedAt.slice(0, 10), end: child.target,
@@ -37,6 +38,7 @@ function syncVehicleSection(next: Vehicle) {
   for (const section of items.filter(section => section.project === next.projectId && section.type === 'vehicle')) {
     // Filling drafts do not put the owning section into a draft state.
     section.status = next.status === 'submitting' ? 'active' : next.status;
+    section.returnedFromReview = next.status === 'active' && next.returnedFromReview === true;
     section.executedAt = next.executedAt || '';
     section.reviewedAt = next.reviewedAt || '';
     section.actual = next.actual;
@@ -79,7 +81,7 @@ export function syncConfiguredVehicles() {
       if (!submitted && child.status !== 'active' && child.status !== 'submitting') continue;
       if (entry.format === 'text') entry.values = [entry.id?.endsWith('-market') ? template.region === 'northAmerica' ? '北美' : '国内' : project.model];
       if (!submitted && !(child.status === 'active' && entry.tag === 'TAG-PROJECT')) continue;
-      if (entry.format === 'number') entry.values = [template.vehicleType === 'truck' ? '6800' : '1850'];
+      if (entry.format === 'number') entry.values = [template.vehicleType === 'n2n3' ? '6800' : '1850'];
       if (entry.format === 'table') entry.values = [(entry.columns || []).length === 2
         ? '长\t4850\n宽\t1900\n高\t1680' : (entry.columns || []).map(() => '已核对').join('\t')];
       if (entry.format === 'rich') entry.values = [`**${project.model}** 车辆配置已按产品参数表核对。`];
@@ -92,23 +94,50 @@ export function syncConfiguredVehicles() {
   }
 }
 
+/** 分项返工重新提交（车型配置分项，2026-12-17 三轮裁决）：车型执行记录回到「进行中·返工」，
+ *  保留已填参数，清空审批意见 / 审批时间 / 实际结束。 */
+function resetSectionVehicleInternal(projectId: string): boolean {
+  const record = vehicleRecords.value.find(row => row.projectId === projectId);
+  if (!record) return false;
+  const next = clone(record);
+  startExecutionRound(next);
+  reopenCollaboration(next, '', false);
+  saveVehicle(next);
+  invalidateDependents(next);
+  return true;
+}
+
 export function commitVehicleTask(next: Vehicle, action: TaskHistoryEvent['action'], opinion = '') {
+  // 2026-12-17 裁决：车型配置驳回 / 撤回进入返工，同事务级联重开全部下游已通过记录
+  // （技术资料 → 测试记录 / 报告 / 证书），逐层传播且历史与填写内容保留。
+  if (action !== 'reject' && action !== 'withdraw') return commitVehicleTaskInternal(next, action, opinion);
+  return executionTransaction(() => {
+    const result = commitVehicleTaskInternal(next, action, opinion);
+    invalidateDependents(next);
+    return result;
+  });
+}
+function commitVehicleTaskInternal(next: Vehicle, action: TaskHistoryEvent['action'], opinion = '') {
+  requireWritablePrevious(vehicleRecords.value.find(row => row.id === next.id), next);
   if(action==='reject' || action==='withdraw')reopenCollaboration(next,action==='reject'?opinion:'',action==='reject');
   requireTaskAvailable(next.projectId || '', next.status);
   const parent = projects.value.find(project => project.id === next.projectId);
   if (parent) {
     const updated = clone(parent);
     const child = updated.subTasks.find(task => task.code === 'vehicle');
-    if (child) child.status = next.status;
+    if (child) { child.status = next.status; child.returnedFromReview = next.status === 'active' && next.returnedFromReview === true; }
     const now = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
     updated.updater = MOCK_CURRENT_USER.name;
     updated.updatedAt = now;
     updated.history ??= [];
-    updated.history.push({ id: crypto.randomUUID(), action, actor: MOCK_CURRENT_USER.name, time: now,
+    updated.history.push({ id: crypto.randomUUID(), round: next.approvalRound || 1, action, actor: MOCK_CURRENT_USER.name, time: now,
       taskCodes: ['vehicle'], taskName: updated.name, sourceId: next.id, comment: opinion || undefined });
     if (updated.subTasks.length && updated.subTasks.every(task => task.status === 'completed')) {
       updated.sectionApprovalReady = true;
       updated.status = 'reviewing';
+    } else {
+      // 2026-12-17 三级状态机：分项未全部通过时主任务保持进行中（驳回/撤回后退出待审批）。
+      syncProjectApproval(updated);
     }
     next.sourceProject = updated;
   }
@@ -117,3 +146,7 @@ export function commitVehicleTask(next: Vehicle, action: TaskHistoryEvent['actio
   if (parent && next.sourceProject) Object.assign(parent, clone(next.sourceProject));
   syncVehicleSection(next);
 }
+
+
+
+export function resetSectionVehicle(projectId: string) { return executionTransaction(() => resetSectionVehicleInternal(projectId)); }

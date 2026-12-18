@@ -13,6 +13,7 @@ import { sidebarNavigationItems, type NavigationItem } from '../app/navigation';
 import { useTaskCenterStore } from '../modules/task-center/stores/taskCenter';
 import { setThemeMode, themeMode } from '../design/theme';
 import TaskCenterDrawer from '../modules/task-center/components/TaskCenterDrawer.vue';
+import GlobalAssistant from './GlobalAssistant.vue';
 import UserAccountPopover from '../shared/components/UserAccountPopover.vue';
 import hmgLogo from '../assets/hmg-logo.svg';
 
@@ -192,7 +193,7 @@ function toggleSidebar() {
       </div>
     </header>
     <div class="product-body">
-      <aside class="product-sidebar" :class="{ 'is-collapsed': sidebarCollapsed }" :aria-label="t('shell.navigation')">
+      <aside v-if="!route.meta.hideSidebar" class="product-sidebar" :class="{ 'is-collapsed': sidebarCollapsed }" :aria-label="t('shell.navigation')">
         <nav ref="sidebarNav">
           <template v-for="item in sidebarNavigationItems" :key="item.name">
             <div v-if="item.children" class="product-menu-group">
@@ -257,8 +258,9 @@ function toggleSidebar() {
           <span class="product-toggle-label">{{ t(sidebarCollapsed ? 'shell.expandSidebar' : 'shell.collapseSidebar') }}</span>
         </button>
       </aside>
-      <main class="product-main"><slot /></main>
+      <main class="product-main" :class="{ 'without-sidebar': route.meta.hideSidebar }"><slot /></main>
     </div>
+    <GlobalAssistant />
     <TaskCenterDrawer />
   </div>
 </template>
@@ -308,12 +310,13 @@ function toggleSidebar() {
 /* 内容区与侧栏保持 16px 间距，侧栏收起时跟随让出宽度：205/64px 是侧栏自身宽度，
    额外加上的 --app-page-gutter 才是画布间距；顶部 padding 与底部 margin 同为 16px。 */
 .product-main { flex: 1; min-width: 0; margin-left: calc(205px + var(--app-page-gutter)); padding-top: var(--app-page-gutter); margin-bottom: var(--app-page-gutter); min-height: calc(100dvh - 56px - var(--app-page-gutter)); }
+.product-main.without-sidebar { margin-left: var(--app-page-gutter); }
 .product-sidebar.is-collapsed + .product-main { margin-left: calc(64px + var(--app-page-gutter)); }
 @media (max-width: 900px) {
   /* 窄屏改为文档流中的横向菜单，正文不再预留左侧宽度；四边 16px 由 .product-body 承担，
      横向菜单与内容区之间同样保持 16px。 */
   .product-body { flex-direction: column; align-items: stretch; gap: 0; padding: var(--app-page-gutter); }
-  .product-main, .product-sidebar.is-collapsed + .product-main { margin-left: 0; margin-bottom: 0; padding-top: 0; min-height: 0; }
+  .product-main, .product-main.without-sidebar, .product-sidebar.is-collapsed + .product-main { margin-left: 0; margin-bottom: 0; padding-top: 0; min-height: 0; }
   .product-sidebar, .product-sidebar.is-collapsed { position: static; z-index: auto; flex: none; width: 100%; height: auto; margin-bottom: var(--app-page-gutter); padding: 8px 16px; border-bottom: 1px solid var(--app-divider); }
   .product-sidebar > nav { display: flex; gap: 8px; overflow-x: auto; }
   .product-sidebar > nav > .product-menu-link, .product-sidebar > nav > .product-menu-group { flex: 0 0 auto; width: auto; white-space: nowrap; }

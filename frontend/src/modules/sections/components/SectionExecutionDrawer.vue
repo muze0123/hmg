@@ -1,135 +1,116 @@
 <script setup lang="ts">
 import TaskPauseNotice from '../../projects/components/TaskPauseNotice.vue';
-import { taskPaused, displayedTaskStatus } from '../../projects/data/suspension';
+import { childLocked } from '../../projects/data/suspension';
 import { computed, nextTick, ref } from 'vue';
 import { onBeforeRouteLeave } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Message } from '@arco-design/web-vue';
-import { IconDragDotVertical, IconDelete, IconPlus, IconArrowUp, IconArrowDown } from '@arco-design/web-vue/es/icon';
 import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import { templateRecords } from '../../templates/data/templates';
-import { regulationOptions, saveSectionExecution, sectionPeople, taskCode } from '../data/execution';
+import { tagRecords, TAG_OWNER_OPTIONS, normalizeTagColor, DEFAULT_TAG_COLOR } from '../../tags/data/tags';
+import { tagChipColors } from '../../tags/data/tagColor';
+import { projects } from '../../projects/data/projects';
+import { inheritedSectionRows } from '../../projects/data/regulationIntegration';
+import { regulationCatalog } from '../../projects/data/regulationCatalog';
+import { matchingRegulationTemplates } from '../../templates/data/regulationMatching';
+import { saveSectionExecution, sectionPeople, taskCode } from '../data/execution';
 import type { Item, SectionEntry } from '../data/items';
 const props = defineProps<{ item: Item }>();
 const visible = defineModel<boolean>('visible');
 const emit = defineEmits<{ saved: [] }>();
 const { t } = useI18n();
-const blank = (): SectionEntry => ({ id: crypto.randomUUID(), law: '', template: '', externalReview: undefined, approval: 'pending' });
-/**
- * 法规来源按任务类型区分（2026-12-15 用户裁决）：
- * - 技术资料：法规编号由执行人手动选择，一个法规可对应多个技术资料模版。
- * - 测试记录 / 报告 / 证书：法规编号不可手选，随所选模版「引用技术资料」带出：
- *   law = templateRecords[所选模版].refTechnical → templateRecords[技术资料模版].regulation。
- *   模版自身的 regulation 是这条引用链的派生结果，此处仍沿引用链取值，与模版管理编辑器保持同一口径。
- * 车型配置不进入本抽屉（列表层直接按主任务绑定模版落库），因此这里只区分 technical 与非 technical。
- */
-const lawFromTemplate = computed(() => props.item.type !== 'technical');
-const templates = computed(() => templateRecords.value.filter(row => row.type === taskCode(props.item.type) && row.status === 'completed'));
-const lawOfTemplate = (templateId: string): string => {
-  const template = templateRecords.value.find(row => row.id === templateId);
-  if (!template?.refTechnical) return '';
-  // 唯一来源：引用技术资料模版的 regulation；模版自身的 regulation 只是派生结果，不得回退取值。
-  return templateRecords.value.find(row => row.id === template.refTechnical && row.type === 'technical')?.regulation ?? '';
-};
-// 已有执行配置按已保存法规回显，不篡改历史；空白行的法规在当前模版切换时带出。
-const seeded = props.item.entries?.length ? props.item.entries.map(row => ({ ...row })) : [blank()];
+const parent = computed(() => projects.value.find(task => task.id === props.item.project));
+const seeded = parent.value ? inheritedSectionRows(parent.value, props.item) : [];
 const rows = ref<SectionEntry[]>(seeded);
 const initial = ref(JSON.stringify(rows.value));
-const dirty = computed(() => JSON.stringify(rows.value) !== initial.value);
+const dirty = computed(() => JSON.stringify(rows.value) !== initial.value || JSON.stringify(tagOwnerMap.value) !== initialTagOwners);
 const people = computed(() => sectionPeople(props.item));
-const laws = computed(regulationOptions);
+const templates = computed(() => templateRecords.value.filter(row => row.type === taskCode(props.item.type) && row.status === 'completed' && !row.disabled));
+const rowTemplates = (row: SectionEntry) => matchingRegulationTemplates(templateRecords.value, taskCode(props.item.type), row.law);
+const inheritedLaws = computed(() => parent.value?.regulations ?? []);
+const missingScope = computed(() => !inheritedLaws.value.length);
+/** 法规展示文案（2026-12-16 用户裁决）：与任务执行抽屉一致，法规编号 + 法规名称。 */
+const lawLabel = (law: string) => {
+  const record = regulationCatalog.find(row => row.id === law);
+  return record ? `${record.id} ${record.name}` : law;
+};
 const templateLabel = computed(() => t(`sectionExecution.templates.${props.item.type}`));
-/** 法规随模版联动：选中 / 切换 / 清空模版时同步 law，法规列只读，不提供独立编辑入口。 */
-function onTemplateChange(row: SectionEntry, value: unknown) {
-  if (lawFromTemplate.value) row.law = lawOfTemplate(typeof value === 'string' ? value : '');
+/** 标签信息（2026-12-16 用户裁决）：所选任务填写模版对应的标签列表（跨行去重）+ 负责人必填单选。
+ *  标签取各模版 entries[].tag；负责人选择存独立响应式 Map（computed 行重建不会丢值）。
+ *  2026-12-16 二次裁决：标签按标签管理参数展示——名称 chip 带标签颜色（tagChipColors 派生文字/淡底）。 */
+const tagOwners = computed(() => [...TAG_OWNER_OPTIONS].map(option => ({ value: option.accountId, label: option.name })));
+const tagOwnerMap = ref<Record<string, string>>({ ...(props.item.tagOwners ?? {}) });
+const initialTagOwners = JSON.stringify(tagOwnerMap.value);
+const tagRows = computed(() => {
+  const seen = new Set<string>();
+  const list: { tag: string; label: string; color: string }[] = [];
+  for (const row of rows.value) {
+    const template = templateRecords.value.find(record => record.id === row.template);
+    for (const tag of template?.entries ?? []) {
+      if (!tag.tag || seen.has(tag.tag)) continue;
+      seen.add(tag.tag);
+      const record = tagRecords.value.find(row => row.id === tag.tag);
+      list.push({ tag: tag.tag, label: record?.name || tag.tag, color: normalizeTagColor(record?.color) ?? DEFAULT_TAG_COLOR });
+    }
+  }
+  return list;
+});
+function tagChipStyle(color: string) {
+  const { fg, bg } = tagChipColors(color);
+  return { color: fg, background: bg };
 }
-/** 同一分项内法规不得重复；用其它行实际保存的 law 判断占用，不篡改历史回显法规。 */
-function templateDisabled(row: SectionEntry, templateId: string) {
-  if (!lawFromTemplate.value) return false;
-  const regulation = lawOfTemplate(templateId);
-  return !!regulation && rows.value.some(other => other.id !== row.id && other.law === regulation);
+const tagDirty = computed(() => tagRows.value.some(row => !tagOwnerMap.value[row.tag]));
+function setTagOwner(tag: string, value: unknown) {
+  tagOwnerMap.value = { ...tagOwnerMap.value, [tag]: typeof value === 'string' ? value : '' };
 }
 const busy = ref(false);
 const leaveVisible = ref(false);
 const formRef = ref();
 const form = computed(() => ({ rows: rows.value }));
-const dragged = ref<string>();
-const dropTarget = ref<{ id: string; edge: 'before' | 'after'; finalIndex: number }>();
-const announce = ref('');
 const bodyRef = ref<HTMLElement>();
 function requestClose() { if (busy.value) return; if (dirty.value) leaveVisible.value = true; else visible.value = false; }
-function discard() { leaveVisible.value = false; visible.value = false; }
-onBeforeRouteLeave(() => { if (!visible.value) return true; requestClose(); return !dirty.value; });
-function add(index: number) { rows.value.splice(index + 1, 0, blank()); formRef.value?.clearValidate(); }
-function remove(index: number) { if (rows.value.length > 1) rows.value.splice(index, 1); formRef.value?.clearValidate(); }
-function move(index: number, target: number) {
-  if (target < 0 || target >= rows.value.length || target === index) return;
-  const [row] = rows.value.splice(index, 1); if (!row) return;
-  rows.value.splice(target, 0, row); formRef.value?.clearValidate();
-  announce.value = t('sectionExecution.moved', { position: target + 1 });
+let resolveRouteLeave: ((allow: boolean) => void) | undefined;
+function finishLeave(allow: boolean) {
+  const resolve = resolveRouteLeave; resolveRouteLeave = undefined; leaveVisible.value = false;
+  if (allow) visible.value = false;
+  resolve?.(allow);
 }
-function clearDrag() { dragged.value = undefined; dropTarget.value = undefined; }
-function startDrag(event: DragEvent, id: string) {
-  if (busy.value || rows.value.length < 2) { event.preventDefault(); return; }
-  const element = (event.currentTarget as HTMLElement).closest('tr');
-  if (!element || !event.dataTransfer) return;
-  const bounds = element.getBoundingClientRect();
-  event.dataTransfer.effectAllowed = 'move';
-  event.dataTransfer.setData('text/plain', id);
-  event.dataTransfer.setDragImage(element, event.clientX - bounds.left, event.clientY - bounds.top);
-  dragged.value = id;
-  dropTarget.value = undefined;
-}
-function insertionAt(event: DragEvent, index: number) {
-  const from = rows.value.findIndex(row => row.id === dragged.value);
-  if (busy.value || from < 0 || !rows.value[index]) return undefined;
-  const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  const edge = event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after';
-  const insertion = index + (edge === 'after' ? 1 : 0);
-  const finalIndex = insertion > from ? insertion - 1 : insertion;
-  if (finalIndex === from) return undefined;
-  return { id: rows.value[index]!.id, edge: edge as 'before' | 'after', finalIndex };
-}
-function overRow(event: DragEvent, index: number) {
-  dropTarget.value = insertionAt(event, index);
-  if (!dropTarget.value) return;
-  event.preventDefault();
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-}
-function leaveTable(event: DragEvent) {
-  const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) dropTarget.value = undefined;
-}
-function drop(event: DragEvent, index: number) {
-  const target = insertionAt(event, index);
-  if (target) {
-    event.preventDefault();
-    move(rows.value.findIndex(row => row.id === dragged.value), target.finalIndex);
-  }
-  clearDrag();
-}
+onBeforeRouteLeave(() => {
+  if (!visible.value || !dirty.value) return true;
+  if (busy.value) return false;
+  leaveVisible.value = true; return new Promise<boolean>(resolve => { resolveRouteLeave = resolve; });
+});
 function rules(field: 'law' | 'template' | 'externalReview') {
-  return [{ validator: (value: unknown, callback: (message?: string) => void) => {
-    if (value === '' || value === undefined || value === null) return callback(t('sectionExecution.required'));
-    if (field === 'law') {
-      // 自动带出模式的法规来自模版关联，不能用手工模式的法规候选集校验，否则合法值会被误判为无效。
-      if (!lawFromTemplate.value && !laws.value.includes(String(value))) return callback(t('sectionExecution.duplicateLaw'));
-      if (rows.value.filter(row => row.law === value).length > 1) return callback(t('sectionExecution.duplicateLaw'));
+  return [{ required: true, validator: (value: unknown, callback: (message?: string) => void) => {
+    if (value === '' || value === undefined || value === null) return callback(t('taskExecution.selectRequired', { field: field === 'template' ? templateLabel.value : field === 'law' ? t('sections.law') : t('sectionExecution.externalReview') }));
+    if (field === 'law' && !inheritedLaws.value.includes(String(value))) return callback(t('mainRegulations.invalid'));
+    if (field === 'template') {
+      const row = rows.value.find(row => row.template === value);
+      if (!row || !rowTemplates(row).some(template => template.id === value)) return callback(t('sectionExecution.invalidTemplate'));
     }
-    if (field === 'template' && !templates.value.some(row => row.id === value)) return callback(t('sectionExecution.invalidTemplate'));
     callback();
   } }];
 }
 async function save(submit: boolean) {
   if (busy.value) return;
+  // 主任务无法规范围时保存草稿与提交均拦截（2026-12-17 二轮修复：原仅提交拦截，草稿会落到数据层
+  // 返回 false 并误报「分项状态已变化」，与行内红字提示不一致）。
+  if (missingScope.value) { Message.error(t('mainRegulations.missingScope')); return; }
+  // 法规无可用模版属于数据前置条件缺失（2026-12-17 用户确认口径）：保存草稿与提交均拦截，
+  // 行内红字 + 「配置任务填写模版」直达链接引导先完成模版配置与审批；提交时额外触发表单校验定位错误。
+  if (rows.value.some(row => !rowTemplates(row).length)) {
+    if (submit) await formRef.value?.validate();
+    Message.error(t('mainRegulations.missingTemplates')); return;
+  }
   if (submit) {
     const errors = await formRef.value?.validate();
-    if (errors) { formRef.value?.scrollToField(Object.keys(errors)[0]); await nextTick(); bodyRef.value?.querySelector<HTMLElement>('.arco-form-item-status-error [tabindex], .arco-form-item-status-error input')?.focus(); return; }
+    if (errors) { formRef.value?.scrollToField(Object.keys(errors)[0]); return; }
+    if (tagDirty.value) { Message.warning(t('sectionExecution.tags.ownerRequired')); await nextTick(); bodyRef.value?.querySelector<HTMLElement>('.tag-owner-cell .arco-select-view')?.focus(); return; }
   }
   busy.value = true;
   try {
-    if (!saveSectionExecution(props.item, rows.value, submit)) { Message.error(t('sectionExecution.changed')); return; }
+    if (!saveSectionExecution(props.item, rows.value, submit, tagOwnerMap.value)) { Message.error(t('sectionExecution.changed')); return; }
     initial.value = JSON.stringify(rows.value);
     Message.success(t(submit ? 'sectionExecution.submitted' : 'sectionExecution.saved'));
     visible.value = false; emit('saved');
@@ -152,33 +133,41 @@ async function save(submit: boolean) {
       </section>
       <section class="execution-panel">
         <h2>{{ t('sectionExecution.info') }}</h2>
-        <a-form ref="formRef" :model="form" :disabled="busy || taskPaused(item.project, item.status)" class="entry-form">
-          <div class="entry-scroll"><table class="entry-table" @dragleave="leaveTable"><thead><tr>
-            <th scope="col">{{ t('sections.law') }}</th><th scope="col">{{ templateLabel }}</th>
-            <th v-if="item.type === 'technical'" scope="col">{{ t('sectionExecution.externalReview') }}</th><th scope="col">{{ t('sections.action') }}</th>
+        <p v-if="missingScope" class="missing-template" role="alert">{{ t('mainRegulations.missingScope') }}</p>
+        <a-form ref="formRef" :model="form" :disabled="busy || childLocked(item.project, item.status)" class="entry-form">
+          <div class="entry-scroll"><table class="entry-table"><thead><tr>
+            <th scope="col">{{ t('sections.law') }}</th><th scope="col"><span class="required-mark" aria-hidden="true">*</span> {{ templateLabel }}</th>
+            <th v-if="item.type === 'technical'" scope="col"><span class="required-mark" aria-hidden="true">*</span> {{ t('sectionExecution.externalReview') }}</th>
           </tr></thead><tbody>
-            <tr v-for="(row, index) in rows" :key="row.id" :class="{ 'is-dragging': dragged === row.id, 'is-drop-before': dropTarget?.id === row.id && dropTarget.edge === 'before', 'is-drop-after': dropTarget?.id === row.id && dropTarget.edge === 'after' }" @dragover="overRow($event, index)" @drop="drop($event, index)">
-              <td><div class="law-cell"><button type="button" class="drag-handle" :disabled="busy || rows.length < 2" :draggable="!busy && rows.length > 1" :aria-label="t('sectionExecution.drag', { row: index + 1 })" :title="t('sectionExecution.drag', { row: index + 1 })" @dragstart="startDrag($event, row.id)" @dragend="clearDrag" @keydown.up.prevent="move(index, index - 1)" @keydown.down.prevent="move(index, index + 1)"><IconDragDotVertical /></button>
-                <a-form-item v-if="!lawFromTemplate" :field="`rows.${index}.law`" hide-label :rules="rules('law')"><a-select v-model="row.law" allow-search allow-clear :placeholder="t('sectionExecution.select')" :aria-label="`${t('sections.law')} ${index + 1}`"><a-option v-for="law in laws" :key="law" :value="law" :disabled="rows.some(other => other.id !== row.id && other.law === law)">{{ law }}</a-option></a-select></a-form-item>
-                <a-input v-else class="law-derived" :model-value="row.law" disabled :placeholder="t('sectionExecution.lawFromTemplate')" :aria-label="`${t('sections.law')} ${index + 1}${row.law ? '' : '，' + t('sectionExecution.selectTemplateFirst')}`" />
-              </div></td>
-              <td><a-form-item :field="`rows.${index}.template`" hide-label :rules="rules('template')"><a-select class="section-template-select" v-model="row.template" allow-search allow-clear :placeholder="t('sectionExecution.select')" :aria-label="`${templateLabel} ${index + 1}`" @change="onTemplateChange(row, $event)"><template #label><span class="section-template-option"><span class="section-template-name" :title="templates.find(option => option.id === row.template)?.name">{{ templates.find(option => option.id === row.template)?.name }}</span><span class="section-template-version">{{ templates.find(option => option.id === row.template)?.version }}</span></span></template><a-option v-for="template in templates" :key="template.id" :value="template.id" :label="`${template.name} · ${template.version}`" :disabled="templateDisabled(row, template.id)"><span class="section-template-option"><span class="section-template-name" :title="template.name">{{ template.name }}</span><span class="section-template-version">{{ template.version }}</span></span></a-option></a-select></a-form-item></td>
+            <tr v-for="(row, index) in rows" :key="row.id">
+              <td><a-tooltip :content="lawLabel(row.law)" :disabled="!lawLabel(row.law)" mini><a-input class="law-derived" :model-value="lawLabel(row.law)" disabled :aria-label="`${t('sections.law')} ${index + 1}`" /></a-tooltip></td>
+              <td><a-form-item :field="`rows.${index}.template`" hide-label :rules="rules('template')"><a-select class="section-template-select" v-model="row.template" allow-search allow-clear :placeholder="t('sectionExecution.select')" :aria-label="`${templateLabel} ${index + 1}`"><template #label><span class="section-template-option"><span class="section-template-name" :title="`${templates.find(option => option.id === row.template)?.name || ''} ${templates.find(option => option.id === row.template)?.version || ''}`">{{ templates.find(option => option.id === row.template)?.name }}</span><span class="section-template-version">{{ templates.find(option => option.id === row.template)?.version }}</span></span></template><a-option v-for="template in rowTemplates(row)" :key="template.id" :value="template.id" :label="`${template.name} · ${template.version}`"><span class="section-template-option"><span class="section-template-name" :title="`${template.name} ${template.version}`">{{ template.name }}</span><span class="section-template-version">{{ template.version }}</span></span></a-option></a-select></a-form-item>
+                <p v-if="!rowTemplates(row).length" class="missing-template" role="alert">{{ t('mainRegulations.missingTemplate', { law: row.law, type: t(`sections.${item.type}`) }) }} <router-link :to="{ path: '/templates/configuration', query: { type: taskCode(item.type), regulation: row.law } }">{{ t('mainRegulations.configureTemplate') }}</router-link></p>
+              </td>
               <td v-if="item.type === 'technical'"><a-form-item :field="`rows.${index}.externalReview`" hide-label :rules="rules('externalReview')"><a-select v-model="row.externalReview" :placeholder="t('sectionExecution.select')" :aria-label="`${t('sectionExecution.externalReview')} ${index + 1}`"><a-option :value="true">{{ t('sections.yes') }}</a-option><a-option :value="false">{{ t('sections.no') }}</a-option></a-select></a-form-item></td>
-              <td><div class="entry-actions">
-                <a-button :disabled="busy || rows.length === 1" :aria-label="t('sectionExecution.remove', { row: index + 1 })" :title="t('sectionExecution.remove', { row: index + 1 })" @click="remove(index)"><IconDelete /></a-button>
-                <a-button :disabled="busy" :aria-label="t('sectionExecution.add', { row: index + 1 })" :title="t('sectionExecution.add', { row: index + 1 })" @click="add(index)"><IconPlus /></a-button>
-                <a-button :disabled="busy || index === 0" :aria-label="t('sectionExecution.up', { row: index + 1 })" :title="t('sectionExecution.up', { row: index + 1 })" @click="move(index, index - 1)"><IconArrowUp /></a-button>
-                <a-button :disabled="busy || index === rows.length - 1" :aria-label="t('sectionExecution.down', { row: index + 1 })" :title="t('sectionExecution.down', { row: index + 1 })" @click="move(index, index + 1)"><IconArrowDown /></a-button>
-              </div></td>
             </tr>
           </tbody></table></div>
         </a-form>
-        <span class="sr-only" aria-live="polite">{{ announce }}</span>
+
+      </section>
+      <!-- 标签信息（2026-12-16 用户裁决）：执行信息下方，所选模版对应标签列表（去重），负责人必填单选。 -->
+      <section class="execution-panel tag-info-panel" :aria-label="t('sectionExecution.tags.info')">
+        <h2>{{ t('sectionExecution.tags.info') }}</h2>
+        <p v-if="!tagRows.length" class="tag-empty">{{ t('sectionExecution.tags.empty') }}</p>
+        <table v-else class="tag-table">
+          <thead><tr>
+            <th scope="col">{{ t('sectionExecution.tags.tag') }}</th><th scope="col"><span class="required-mark" aria-hidden="true">*</span> {{ t('sectionExecution.tags.owner') }}</th>
+          </tr></thead>
+          <tbody><tr v-for="row in tagRows" :key="row.tag">
+            <td><span class="tag-chip" :style="tagChipStyle(row.color)" :title="row.label">{{ row.label }}</span></td>
+            <td class="tag-owner-cell"><a-select :model-value="tagOwnerMap[row.tag]" allow-search :placeholder="t('sectionExecution.tags.selectOwner')" :aria-label="`${t('sectionExecution.tags.owner')}：${row.label}`" :options="tagOwners" @change="setTagOwner(row.tag, $event)" /></td>
+          </tr></tbody>
+        </table>
       </section>
     </div>
-    <template #footer><div class="execution-footer"><a-button class="app-btn-neutral" :disabled="busy" @click="requestClose">{{ t('sections.cancel') }}</a-button><a-button class="app-btn-neutral" :disabled="taskPaused(item.project, item.status)" :loading="busy" @click="save(false)">{{ t('taskExecution.draft') }}</a-button><a-button type="primary" :disabled="taskPaused(item.project, item.status)" :loading="busy" @click="save(true)">{{ t('taskExecution.submit') }}</a-button></div></template>
+    <template #footer><div class="execution-footer"><a-button class="app-btn-neutral" :disabled="busy" @click="requestClose">{{ t('sections.cancel') }}</a-button><a-button class="app-btn-neutral" :disabled="childLocked(item.project, item.status)" :loading="busy" @click="save(false)">{{ t('taskExecution.draft') }}</a-button><a-button type="primary" :disabled="childLocked(item.project, item.status)" :loading="busy" @click="save(true)">{{ t('taskExecution.submit') }}</a-button></div></template>
   </a-drawer>
-  <ConfirmDialog :visible="leaveVisible" unsaved :title="t('projects.taskCreate.unsaved')" @update:visible="leaveVisible = $event" @confirm="discard" />
+  <ConfirmDialog :visible="leaveVisible" unsaved :title="t('projects.taskCreate.unsaved')" @update:visible="finishLeave(false)" @confirm="finishLeave(true)" />
 </template>
 
 <style scoped>
@@ -186,7 +175,9 @@ async function save(submit: boolean) {
 .execution-panel { padding: var(--mt-ds-space-4); background: var(--app-surface); border-radius: var(--mt-ds-control-radius); min-width: 0; }
 h2 { margin: 0 0 var(--mt-ds-space-3); font-size: var(--mt-ds-font-title); font-weight: var(--mt-ds-weight-title); line-height: var(--mt-ds-line-title); }
 .entry-scroll { overflow-x: auto; }
-.entry-table { width: 100%; min-width: 760px; table-layout: fixed; border-collapse: collapse; }
+/* 2026-12-16 用户三次裁决：抽屉宽度改回 1200px；表格 width:100%（三列在宽抽屉下自然伸展）；
+   标签信息表与执行信息表同宽。 */
+.entry-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
 .entry-table th,.entry-table td { padding: var(--mt-ds-space-3); text-align: left; font-weight: var(--mt-ds-weight-body); border-bottom: 1px solid var(--app-divider); vertical-align: top; }
 .entry-table th { background: var(--app-table-header); }
 .entry-table th:first-child { width: 30%; }
@@ -220,4 +211,16 @@ h2 { margin: 0 0 var(--mt-ds-space-3); font-size: var(--mt-ds-font-title); font-
 .section-template-version { flex-shrink:0; color:var(--color-text-3); }
 :global(.arco-select-option:has(.section-template-option) .arco-select-option-content) { display:block; flex:1; min-width:0; width:100%; }
 .section-template-select :deep(.arco-select-view-value) { flex:1; min-width:0; width:100%; }
+/* 标签信息表（2026-12-16 用户裁决）：与执行信息表同宽（100%，无 max-width），两列风格一致。
+   2026-12-16 二次裁决：标签名称按标签管理参数渲染为带颜色 chip（tagChipColors 派生文字/淡底）。 */
+.tag-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.tag-table th, .tag-table td { padding: var(--mt-ds-space-3); text-align: left; font-weight: var(--mt-ds-weight-body); border-bottom: 1px solid var(--app-divider); }
+.tag-table th { background: var(--app-table-header); }
+.tag-table th:first-child, .tag-table td:first-child { width: 40%; }
+.tag-chip { display: inline-flex; align-items: center; max-width: 100%; padding: 4px 8px; border-radius: 2px; font-size: var(--mt-ds-font-body); font-weight: var(--mt-ds-weight-body); line-height: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-empty { margin: 0; color: var(--color-text-3); }
+/* 必填标识（2026-12-16 用户裁决）：表格列名前的红色星号，与任务执行抽屉分项表格同款。 */
+.required-mark { color: var(--app-color-danger); }
+.missing-template { margin: var(--mt-ds-space-2) 0 0; color: var(--app-color-danger); font-size: var(--mt-ds-font-body); }
+.missing-template a { color: var(--app-color-primary); }
 </style>

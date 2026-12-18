@@ -1,21 +1,12 @@
-import { projects, MOCK_CURRENT_USER } from '../../projects/data/projects';
 import { TASK_STATUSES } from '../../../shared/taskLifecycle';
-import { reactive } from 'vue';
+import { executionRecords } from '../../task-execution/data/workspace';
+
 export const REPORT_STATUSES = TASK_STATUSES;
 export type ReportStatus = typeof REPORT_STATUSES[number];
-export interface ReportRecord {
-  priority: string; createdAt: string; executedAt: string; reviewedAt: string;
-  id: string; project: string; name: string; regulation: string;
-  owner: string; reviewer: string; status: ReportStatus; ready: boolean;
-  summary: string; technical: string; testing: string;
-  start: string; end: string; actual: string;
-  history: { status: ReportStatus; comment: string; time: string }[];
-}
-// Session-only fixtures shared by the list and directly loaded detail routes.
-export const reports = reactive<ReportRecord[]>(REPORT_STATUSES.map((status, index) => ({
-  priority: ['urgent', 'high', 'normal'][index % 3]!, createdAt: '2026-11-01 09:00:00', executedAt: status === 'pending' ? '' : '2026-11-02 10:00:00', reviewedAt: status === 'completed' ? '2026-11-07 16:00:00' : '',
-  id: `RPT-00${index + 1}`, project: projects.value[index % projects.value.length]!.id, name: projects.value[index % projects.value.length]!.name,
-  regulation: 'UN R155', owner: '张三', reviewer: MOCK_CURRENT_USER.name, status, ready: index !== 0,
-  summary: index ? 'HMG / UN R155' : '', technical: 'TD-001 · 2100 kg', testing: 'TR-001 · 2026-11-06',
-  start: '2026-11-01', end: '2026-11-20', actual: status === 'completed' ? '2026-11-07' : '', history: [],
-})));
+
+/**
+ * 报告执行记录的唯一数据源是任务执行工作区（/tasks/reports 列表与详情读取 executionRecords.reports）。
+ * 这里直接导出同一响应式集合，供法规候选与证书台账关联报告等只读消费方使用，
+ * 避免旧的独立 RPT-xxxx 样例与真实报告记录脱节（链接指不到详情、状态不同步）。
+ */
+export const reports = executionRecords.reports;

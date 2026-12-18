@@ -142,10 +142,13 @@ async function renderLocal(template: File, task: Vehicle) {
 }
 
 export function localWordExportSource(task: Vehicle, module: TaskExportSource['module'], regulation?: string): TaskExportSource {
+  const kindByModule = {
+    vehicle: 'VEHICLE', technical: 'TECHNICAL', testing: 'TESTING', reports: 'REPORT', certificates: 'CERTIFICATE',
+  } as const;
   const choices = () => exportTemplateDrafts.value.filter(template =>
-    template.status === 'COMPLETED' && template.fileName && task.templateSnapshot
+    template.status === 'COMPLETED' && template.kind === kindByModule[module] && template.fileName && task.templateSnapshot
     && template.versionKey === JSON.stringify([task.templateSnapshot.id, task.templateSnapshot.version])
-    && (!regulation || template.regulation === regulation),
+    && (regulation === undefined || template.regulation === regulation),
   );
   return {
     id: task.id,

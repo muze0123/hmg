@@ -15,16 +15,17 @@ import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import { useTaskCenterStore } from '../../task-center/stores/taskCenter';
 import { projects, MOCK_CURRENT_USER } from '../../projects/data/projects';
 import { reports } from '../../reports/data/reports';
-import { testTasks } from '../../testing/data/testing';
+import { executionRecords, syncExecutionSections } from '../../task-execution/data/workspace';
 import { technicalTasks } from '../../technical/data/technical';
-import { libraryRecords as rows, libraryPerspective as perspective, LIBRARY_STATUSES, appendLibraryEvent, libraryTimeline, type LibraryRecord, type LibraryEntry, type LibraryStatus } from '../data/records';
+import { libraryRecords as rows, LIBRARY_STATUSES, appendLibraryEvent, libraryTimeline, type LibraryRecord, type LibraryEntry, type LibraryStatus } from '../data/records';
 import type { CertificateEntry } from '../../certificates/data/certificates';
 const { t, te, locale } = useI18n();
+syncExecutionSections('testing');
 const taskCenter = useTaskCenterStore();
 const route = useRoute(); const router = useRouter(); const base = '/certificate-library';
 const emptyFilters = () => ({ number: '', name: '', project: '', taskName: '', regulation: '', regulationName: '', issuer: '', agency: '', issued: '', expires: '', status: '' });
 const filters = ref(emptyFilters());
-const applied = ref({ ...filters.value }); const page = ref(1); const pageSize = ref(10);
+const applied = ref({ ...filters.value }); const page = ref(1); const pageSize = ref(20) /* 2026-12-16 用户裁决：默认 20 条/页 */;
 const keys = ['number', 'name', 'project', 'taskName', 'regulation', 'regulationName', 'issuer', 'agency', 'issued', 'expires', 'status'] as const;
 function listLabel(key: string) { return label(key === 'project' ? 'relatedTask' : key === 'status' ? 'certificateStatus' : key); }
 const entryKeys = ['number', 'name', 'issuer', 'agency', 'issued', 'expires'] as const;
@@ -100,19 +101,39 @@ const columns = computed<TableColumnData[]>(() => [
   { title: label('actions'), dataIndex: 'actions', slotName: 'actions', width: 200, fixed: 'right' },
 ]);
 type RowAction = 'detail' | 'edit' | 'delete' | 'withdraw' | 'review';
+const isSubmitter = (row: LibraryRecord) => row.submitter === MOCK_CURRENT_USER.name || row.submitter === MOCK_CURRENT_USER.accountId;
+const isReviewer = (row: LibraryRecord) => row.reviewer === MOCK_CURRENT_USER.name || row.reviewer === MOCK_CURRENT_USER.accountId;
+/** 审批中行按身份共存（2026-12-17 用户裁决）：提交人→可撤回；审批人→可审批；两者皆是→详情、撤回、审批。
+ *  删除固定在「更多」溢出，避免挤压主操作。 */
 function rowActions(row: LibraryRecord): RowAction[] {
-  if (row.status === 'reviewing') return ['detail', perspective.value === 'submitter' ? 'withdraw' : 'review', 'delete'];
+  if (row.status === 'reviewing') {
+    const actions: RowAction[] = ['detail'];
+    if (isSubmitter(row)) actions.push('withdraw');
+    if (isReviewer(row)) actions.push('review');
+    actions.push('delete');
+    return actions;
+  }
   if (row.status === 'completed') return ['detail', 'delete'];
   return ['detail', 'edit', 'delete'];
+}
+/** 审批中行直接展示全部业务操作（详情、撤回、审批），删除进「更多」；其余状态沿用前 2 项直显。 */
+function directActions(row: LibraryRecord): RowAction[] {
+  const actions = rowActions(row);
+  return row.status === 'reviewing' ? actions.filter(action => action !== 'delete') : actions.slice(0, 2);
+}
+function moreActions(row: LibraryRecord): RowAction[] {
+  const actions = rowActions(row);
+  return row.status === 'reviewing' ? actions.filter(action => action === 'delete') : actions.slice(2);
 }
 function runAction(action: RowAction, row: LibraryRecord) {
   if (!rowActions(row).includes(action)) return;
   if (action === 'delete') { remove(row); return; }
   if (action === 'withdraw') {
     ask(label('withdrawConfirm'), () => {
-      if (row.status !== 'reviewing' || perspective.value !== 'submitter') return;
+      if (row.status !== 'reviewing' || !isSubmitter(row)) return;
       row.status = 'withdrawn';
       appendLibraryEvent(row, 'withdraw', MOCK_CURRENT_USER.name);
+      snapshot.value = state();
       Message.success(label('withdrawn'));
     });
     return;
@@ -121,13 +142,15 @@ function runAction(action: RowAction, row: LibraryRecord) {
 }
 const current = computed(() => rows.value.find(row => row.id === route.params.id));
 const editing = computed(() => route.params.id === 'new' || (route.params.mode === 'edit' && !!current.value && ['submitting', 'rejected', 'withdrawn'].includes(current.value.status)));
-const reviewing = computed(() => route.params.mode === 'review' && current.value?.status === 'reviewing');
+const reviewing = computed(() => route.params.mode === 'review' && current.value?.status === 'reviewing' && isReviewer(current.value));
 const errors = ref<string[]>([]);
 const draft = ref<LibraryRecord>(); const snapshot = ref(''); const busy = ref(false);
 const selectedProject = computed(() => projects.value.find(p => p.id === draft.value?.project));
-// 新增证书的关联任务候选：只列已有品牌/车系/车型参数的项目（2026-12-15 用户裁决——
-// 选中后基础信息须显示这些参数；mock 中 pending/submitting 项目参数为空，不具备出证条件）。
-const certifiableProjects = computed(() => projects.value.filter(p => p.brand || p.series || p.model));
+// 新增证书的关联任务候选：只列已有品牌/车系/车型参数且已生成技术资料任务（可加载法规）的项目（2026-12-15/17 用户裁决——
+// 选中后基础信息须显示这些参数；法规列表来自该项目技术资料任务的法规，无技术资料任务的项目无法出证）。
+const certifiableProjects = computed(() => projects.value
+  .filter(p => (p.brand || p.series || p.model) && technicalTasks.some(task => task.project === p.id))
+  .sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true })));
 const viewTitle = computed(() => label(reviewing.value ? 'review' : editing.value ? route.params.id === 'new' ? 'new' : 'edit' : 'detailTitle'));
 const timeline = computed(() => draft.value ? libraryTimeline(draft.value) : []);
 const priorityRoles = { urgent: 'danger', high: 'warning', medium: 'info', low: 'neutral' } as const;
@@ -152,7 +175,7 @@ const regulationRows = computed(() => {
     key: `${entry.regulation}-${entry.number}-${index}`,
     regulationName: entry.regulationName || rows.value.flatMap(row => row.entries).find(row => row.regulation === entry.regulation && row.regulationName)?.regulationName || '—',
     technical: technicalTasks.filter(task => task.project === project && task.regulation === entry.regulation),
-    testing: testTasks.filter(task => task.project === project && task.regulation === entry.regulation),
+    testing: executionRecords.testing.filter(task => task.project === project && task.regulation === entry.regulation),
     report: reports.filter(report => report.project === project && report.regulation === entry.regulation),
   }));
 });
@@ -163,19 +186,31 @@ const editColumns = computed<TableColumnData[]>(() => [
   { title: label('certificateFile'), slotName: 'upload', titleSlotName: 'uploadTitle', width: 300 },
 ]);
 function eventLabel(action: string) { return t(`certificateLibrary.events.${action}`); }
-function state() { return JSON.stringify({ draft: draft.value, files: draft.value?.entries.map(e => e.file ? [e.file.name, e.file.size, e.file.lastModified] : null) }); }
+function state() { return JSON.stringify({ draft: draft.value, files: draft.value?.entries.map(e => entryFiles(e).map(file => [file.name, file.size, file.lastModified])) }); }
 watch(() => route.fullPath, () => {
   const row = current.value;
-  draft.value = row ? { ...row, entries: row.entries.map(e => ({ ...e, name: e.name ?? row.name })), history: [...row.history], events: row.events?.map(event => ({ ...event })) } : route.params.id === 'new' ? { id: `CL-${Date.now()}`, name: '', project: '', status: 'submitting', entries: [], history: [], events: [] } : undefined;
+  draft.value = row ? { ...row, entries: row.entries.map(e => ({ ...e, files: [...entryFiles(e)], name: e.name ?? row.name })), history: [...row.history], events: row.events?.map(event => ({ ...event })) } : route.params.id === 'new' ? { id: `CL-${Date.now()}`, name: '', project: '', status: 'submitting', submitter: MOCK_CURRENT_USER.name, reviewer: MOCK_CURRENT_USER.name, entries: [], history: [], events: [] } : undefined;
   errors.value = []; snapshot.value = state();
 }, { immediate: true });
 const confirm = ref(false); const confirmTitle = ref(''); const unsaved = ref(false); let pending: () => void = () => {};
 function ask(title: string, callback: () => void, dirty = false) { confirmTitle.value = title; pending = callback; unsaved.value = dirty; confirm.value = true; }
 function guard() { if (state() === snapshot.value) return true; return new Promise<boolean>(resolve => { ask(label('leave'), () => resolve(true), true); const stop = watch(confirm, value => { if (!value) { resolve(false); stop(); } }); }); }
 onBeforeRouteLeave(guard); onBeforeRouteUpdate(guard);
-function selectProject() {
+function entryHasContent(entry: LibraryEntry) {
+  return !!([entry.number, entry.name, entry.issuer, entry.agency, entry.issued, entry.expires].some(value => String(value || '').trim()) || entryFiles(entry).length);
+}
+function applyProjectRegulations() {
   if (!draft.value) return;
   draft.value.entries = [...new Set(technicalTasks.filter(task => task.project === draft.value!.project).map(task => task.regulation))].map(regulation => ({ regulation, regulationName: rows.value.flatMap(row => row.entries).find(entry => entry.regulation === regulation)?.regulationName || '', number: '', name: '', issuer: '', agency: '', issued: '', expires: '', file: null }));
+}
+/** 切换关联任务：已录入法规内容时二次确认后再替换，取消保持原任务与已录入内容。 */
+function onProjectChange(value: unknown) {
+  if (!draft.value) return;
+  const next = value ? String(value) : '';
+  if (next === draft.value.project) return;
+  const apply = () => { draft.value!.project = next; applyProjectRegulations(); };
+  if (draft.value.entries.some(entryHasContent)) ask(label('replaceConfirm'), apply);
+  else apply();
 }
 function invalidEntryField(entry: LibraryEntry, submit: boolean): string {
   for (const key of ['number', 'name', 'issuer', 'agency'] as const) {
@@ -183,7 +218,7 @@ function invalidEntryField(entry: LibraryEntry, submit: boolean): string {
   }
   if (submit && !entry.issued) return 'issued';
   if (entry.expires && (!entry.issued || entry.expires < entry.issued)) return 'expires';
-  if (submit && !entry.file) return 'certificateFile';
+  if (entryFiles(entry).length > 5 || (submit && !entryFiles(entry).length)) return 'certificateFile';
   return '';
 }
 function save(submit: boolean) {
@@ -207,17 +242,30 @@ function save(submit: boolean) {
   appendLibraryEvent(row, submit ? 'submit' : 'draft', MOCK_CURRENT_USER.name);
   row.status = submit ? 'reviewing' : 'submitting';
   row.name = row.entries.map(entry => entry.name?.trim()).filter(Boolean).join('、');
-  const saved = { ...row, name: row.name, entries: row.entries.map(e => ({ ...e, number: e.number.trim(), name: e.name?.trim(), issuer: e.issuer.trim(), agency: e.agency.trim() })), history: [...row.history] };
+  const saved = { ...row, name: row.name, entries: row.entries.map(e => ({ ...e, files: [...entryFiles(e)], file: null, number: e.number.trim(), name: e.name?.trim(), issuer: e.issuer.trim(), agency: e.agency.trim() })), history: [...row.history] };
   const index = rows.value.findIndex(r => r.id === row.id); if (index < 0) rows.value.unshift(saved); else rows.value[index] = saved;
   snapshot.value = state(); busy.value = false; Message.success(label(submit ? 'submitted' : 'saved')); void router.push(base);
 }
 function chooseFile(index: number) { document.getElementById(`certificate-upload-${index}`)?.click(); }
-function upload(event: Event, entry: CertificateEntry) {
-  const input = event.target as HTMLInputElement; const file = input.files?.[0];
-  if (file && (file.name.toLowerCase().endsWith('.pdf') && (!file.type || file.type === 'application/pdf')) && file.size <= 20 * 1024 * 1024) entry.file = file;
-  else if (file) Message.error(label('fileError')); input.value = '';
+function entryFiles(entry: LibraryEntry): File[] { return entry.files ?? (entry.file ? [entry.file] : []); }
+function removeFile(entry: LibraryEntry, index: number) {
+  entry.files = entryFiles(entry).filter((_, fileIndex) => fileIndex !== index);
+  entry.file = null;
 }
-function download(entry: CertificateEntry) {
+function upload(event: Event, entry: LibraryEntry) {
+  const input = event.target as HTMLInputElement;
+  const selected = Array.from(input.files ?? []);
+  input.value = '';
+  if (!selected.length) return;
+  const existing = entryFiles(entry);
+  if (existing.length + selected.length > 5) { Message.error(label('fileLimit')); return; }
+  if (selected.some(file => !file.name.toLowerCase().endsWith('.pdf') || (file.type && file.type !== 'application/pdf') || file.size > 20 * 1024 * 1024)) {
+    Message.error(label('fileError')); return;
+  }
+  entry.files = [...existing, ...selected];
+  entry.file = null;
+}
+function download(entry: Pick<CertificateEntry, 'file'>) {
   if (!entry.file) return;
   // 下载走导入导出能力：登记到「导入导出-下载任务」，成功提示后打开任务抽屉（对齐各业务模块导出契约）。
   const now = new Date();
@@ -231,7 +279,7 @@ function downloadBlob(blob: Blob, name: string) { const url = URL.createObjectUR
 const OfficePdf = defineAsyncComponent(() => import('@vue-office/pdf').then(module => module.default as unknown as Component));
 const previewOpen = ref(false); const previewUrl = ref(''); const previewName = ref(''); const previewFailed = ref(false);
 let previewObjectUrl = '';
-function previewFile(entry: CertificateEntry) {
+function previewFile(entry: Pick<CertificateEntry, 'file'>) {
   if (!entry.file) return;
   if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
   previewObjectUrl = URL.createObjectURL(entry.file);
@@ -290,7 +338,9 @@ function downloadImportTemplate() {
   downloadBlob(importTemplateBlob.value, label('importTemplateFile'));
 }
 function importRowError(values: TransferRow, numbers: Set<string>): string {
-  if (!values.id || !values.number || !values.issuer || !values.agency || !values.issued || !/^\d{4}-\d{2}-\d{2}$/.test(values.issued)) return 'required';
+  if (!values.id || !values.name || !values.number || !values.issuer || !values.agency || !values.issued || !/^\d{4}-\d{2}-\d{2}$/.test(values.issued)) return 'required';
+  // 长度与页面录入契约一致：编号/名称/签发机构/认证机构 50 字上限。
+  if ((['id', 'name', 'number', 'issuer', 'agency'] as const).some(key => values[key].length > 50)) return 'length';
   if (values.expires && (!/^\d{4}-\d{2}-\d{2}$/.test(values.expires) || values.expires < values.issued)) return 'dates';
   if (!projects.value.some(p => p.id === values.project) || !technicalTasks.some(task => task.project === values.project && task.regulation === values.regulation)) return 'relation';
   if (!LIBRARY_STATUSES.includes(values.status as LibraryStatus)) return 'status';
@@ -312,18 +362,19 @@ async function confirmImport() {
     const additions = new Map<string, LibraryRecord>(); const numbers = new Set(rows.value.flatMap(r => r.entries.map(e => e.number)));
     const errorRows: (string | number)[][] = [[label('errorColumn'), ...transferKeys]];
     let total = 0; let failed = 0;
-    const conflict = new Map<string, LibraryRecord>();
+    const conflict = new Set<string>();
     sheet.eachRow((line, index) => {
       if (index === 1) return;
       const values = Object.fromEntries(transferKeys.map((key, i) => [key, line.getCell(i + 1).text.trim()])) as TransferRow;
       const rowValues = transferKeys.map(key => values[key]);
+      const entryKey = `${values.id}::${values.regulation}`;
       total += 1;
-      const reason = importRowError(values, numbers) || (additions.get(values.id) && (additions.get(values.id)!.project !== values.project || additions.get(values.id)!.name !== values.name || additions.get(values.id)!.status !== values.status) ? 'conflict' : '') || (conflict.has(values.regulation) ? 'regulation-duplicate' : '');
+      const reason = importRowError(values, numbers) || (additions.get(values.id) && (additions.get(values.id)!.project !== values.project || additions.get(values.id)!.name !== values.name || additions.get(values.id)!.status !== values.status) ? 'conflict' : '') || (conflict.has(entryKey) ? 'regulation-duplicate' : '');
       if (reason) { failed += 1; errorRows.push([errorReasonText(reason), ...rowValues]); return; }
       let row = additions.get(values.id);
-      if (!row) { row = { id: values.id, name: values.name, project: values.project, status: values.status as LibraryStatus, entries: [], history: [], events: [] }; appendLibraryEvent(row, 'import', MOCK_CURRENT_USER.name); additions.set(values.id, row); }
+      if (!row) { row = { id: values.id, name: values.name, project: values.project, status: values.status as LibraryStatus, submitter: MOCK_CURRENT_USER.name, reviewer: MOCK_CURRENT_USER.name, entries: [], history: [], events: [] }; appendLibraryEvent(row, 'import', MOCK_CURRENT_USER.name); additions.set(values.id, row); }
       row.entries.push({ regulation: values.regulation, number: values.number, issuer: values.issuer, agency: values.agency, issued: values.issued, expires: values.expires, file: null });
-      numbers.add(values.number); conflict.set(values.regulation, row);
+      numbers.add(values.number); conflict.add(entryKey);
     });
     if (!total) throw new Error();
     if (additions.size) { rows.value.unshift(...additions.values()); page.value = 1; }
@@ -386,9 +437,9 @@ async function confirmExport() {
       <form class="filters app-filter-strip" @submit.prevent="search">
         <div v-for="key in visibleFilters" :key="key" class="app-filter-unit">
           <AppFieldLabel :text="listLabel(key)" :for="`certificate-filter-${key}`" as="label" context="filter" />
-          <a-select v-if="key === 'project'" v-model="filters.project" class="app-filter-control" allow-clear :aria-label="listLabel(key)" :placeholder="label('all')"><a-option v-for="p in projects" :key="p.id" :value="p.id">{{ p.id }}</a-option></a-select>
-          <a-select v-else-if="key === 'status'" v-model="filters.status" class="app-filter-control" allow-clear :aria-label="listLabel(key)" :placeholder="label('all')"><a-option v-for="status in LIBRARY_STATUSES" :key="status" :value="status">{{ statusLabel(status) }}</a-option></a-select>
-          <a-date-picker v-else-if="key === 'issued' || key === 'expires'" :id="`certificate-filter-${key}`" v-model="filters[key]" class="app-filter-control" allow-clear :aria-label="listLabel(key)" :placeholder="label('selectDate')" />
+          <a-select v-if="key === 'project'" :id="`certificate-filter-${key}`" v-model="filters.project" class="app-filter-control" allow-clear :aria-label="listLabel(key)" :placeholder="label('all')"><a-option v-for="p in projects" :key="p.id" :value="p.id">{{ p.id }}</a-option></a-select>
+          <a-select v-else-if="key === 'status'" :id="`certificate-filter-${key}`" v-model="filters.status" class="app-filter-control" allow-clear :aria-label="listLabel(key)" :placeholder="label('all')"><a-option v-for="status in LIBRARY_STATUSES" :key="status" :value="status">{{ statusLabel(status) }}</a-option></a-select>
+          <a-date-picker v-else-if="key === 'issued' || key === 'expires'" :id="`certificate-filter-${key}`" v-model="filters[key]" class="app-filter-control" value-format="YYYY-MM-DD" allow-clear :aria-label="listLabel(key)" :placeholder="label('selectDate')" />
           <a-input v-else v-model="filters[key]" class="app-filter-control" allow-clear :placeholder="t('certificateLibrary.enterField', { field: listLabel(key) })" :input-attrs="{ id: `certificate-filter-${key}`, 'aria-label': listLabel(key) }" />
         </div>
         <div class="app-filter-actions">
@@ -416,8 +467,8 @@ async function confirmExport() {
             <span v-else>{{ cellText(record, column.dataIndex as FieldKey) || '—' }}</span>
           </template>
           <template #actions="{ record }"><div class="row-actions">
-            <button v-for="action in rowActions(record).slice(0, 2)" :key="action" type="button" class="row-action" :class="{ 'row-action--danger': action === 'delete' }" @click="runAction(action, record)">{{ label(action) }}</button>
-            <a-dropdown v-if="rowActions(record).length > 2" position="br" trigger="hover" popup-container="body" content-class="row-more-dropdown"><button type="button" class="row-more" :aria-label="label('more')" :title="label('more')"><IconMore /></button><template #content><a-doption v-for="action in rowActions(record).slice(2)" :key="action" :class="{ 'row-more-danger': action === 'delete' }" @click="runAction(action, record)">{{ label(action) }}</a-doption></template></a-dropdown>
+            <button v-for="action in directActions(record)" :key="action" type="button" class="row-action" :class="{ 'row-action--danger': action === 'delete' }" @click="runAction(action, record)">{{ label(action) }}</button>
+            <a-dropdown v-if="moreActions(record).length" position="br" trigger="hover" popup-container="body" content-class="row-more-dropdown"><button type="button" class="row-more" :aria-label="label('more')" :title="label('more')"><IconMore /></button><template #content><a-doption v-for="action in moreActions(record)" :key="action" :class="{ 'row-more-danger': action === 'delete' }" @click="runAction(action, record)">{{ label(action) }}</a-doption></template></a-dropdown>
           </div></template>
           <template #empty><a-empty :description="label(rows.length ? 'noMatch' : 'empty')" /></template>
         </a-table>
@@ -446,7 +497,7 @@ async function confirmExport() {
             <a-form :model="draft" layout="vertical" class="certificate-entry">
               <a-form-item required>
                 <template #label><AppFieldLabel as="label" for="certificate-project" :text="label('relatedTask')" colon /></template>
-                <a-select id="certificate-project" v-model="draft.project" allow-clear allow-search :placeholder="t('templateEditor.selectHint', { field: label('relatedTask') })" :aria-label="label('relatedTask')" @change="selectProject"><a-option v-for="p in certifiableProjects" :key="p.id" :value="p.id">{{ p.id }} · {{ p.name }}</a-option></a-select>
+                <a-select id="certificate-project" :model-value="draft.project" allow-clear allow-search :placeholder="t('templateEditor.selectHint', { field: label('relatedTask') })" :aria-label="label('relatedTask')" @update:model-value="onProjectChange"><a-option v-for="p in certifiableProjects" :key="p.id" :value="p.id">{{ p.id }} · {{ p.name }}</a-option></a-select>
               </a-form-item>
               <template v-if="selectedProject">
                 <a-form-item v-for="key in taskInfoKeys" :key="key">
@@ -472,7 +523,7 @@ async function confirmExport() {
                 <div class="app-detail-row"><dt class="app-detail-label">{{ label('agency') }}</dt><dd class="app-detail-value">{{ entry.agency || '—' }}</dd></div>
                 <div class="app-detail-row"><dt class="app-detail-label">{{ label('issued') }}</dt><dd class="app-detail-value">{{ entry.issued || '—' }}</dd></div>
                 <div class="app-detail-row"><dt class="app-detail-label">{{ label('expires') }}</dt><dd class="app-detail-value">{{ entry.expires || '—' }}</dd></div>
-                <div class="app-detail-row"><dt class="app-detail-label">{{ label('certificateFile') }}</dt><dd class="app-detail-value"><span v-if="entry.file" class="file-actions"><span class="file-name-unit"><IconFilePdf class="file-type-icon" aria-hidden="true" /><span class="file-name-text">{{ entry.file.name }}</span></span><a-tooltip :content="t('archive.preview')"><button type="button" class="file-action-btn" :aria-label="`${t('archive.preview')} ${entry.file.name}`" @click="previewFile(entry)"><IconEye /></button></a-tooltip><a-tooltip :content="t('archive.download')"><button type="button" class="file-action-btn" :aria-label="`${t('archive.download')} ${entry.file.name}`" @click="download(entry)"><IconDownload /></button></a-tooltip></span><template v-else>—</template></dd></div>
+                <div class="app-detail-row"><dt class="app-detail-label">{{ label('certificateFile') }}</dt><dd class="app-detail-value"><div v-if="entryFiles(entry).length" class="certificate-file-list"><span v-for="(file, fileIndex) in entryFiles(entry)" :key="fileIndex" class="file-actions"><span class="file-name-unit"><IconFilePdf class="file-type-icon" aria-hidden="true" /><span class="file-name-text">{{ file.name }}</span></span><a-tooltip :content="t('archive.preview')"><button type="button" class="file-action-btn" :aria-label="`${t('archive.preview')} ${file.name}`" @click="previewFile({ file })"><IconEye /></button></a-tooltip><a-tooltip :content="t('archive.download')"><button type="button" class="file-action-btn" :aria-label="`${t('archive.download')} ${file.name}`" @click="download({ file })"><IconDownload /></button></a-tooltip></span></div><template v-else>—</template></dd></div>
                 <div class="app-detail-row"><dt class="app-detail-label">{{ label('technical') }}</dt><dd class="app-detail-value"><div v-if="entry.technical.length" class="related-records"><router-link v-for="related in entry.technical" :key="related.id" :to="`/tasks/technical/${related.id}`">{{ related.id }}</router-link></div><template v-else>—</template></dd></div>
                 <div class="app-detail-row"><dt class="app-detail-label">{{ label('testing') }}</dt><dd class="app-detail-value"><div v-if="entry.testing.length" class="related-records"><router-link v-for="related in entry.testing" :key="related.id" :to="`/tasks/testing/${related.id}`">{{ related.id }}</router-link></div><template v-else>—</template></dd></div>
                 <div class="app-detail-row"><dt class="app-detail-label">{{ label('report') }}</dt><dd class="app-detail-value"><div v-if="entry.report.length" class="related-records"><router-link v-for="related in entry.report" :key="related.id" :to="`/tasks/reports/${related.id}`">{{ related.id }}</router-link></div><template v-else>—</template></dd></div>
@@ -485,14 +536,19 @@ async function confirmExport() {
             </template>
             <template #uploadTitle><span class="required-marker" aria-hidden="true">*</span>{{ label('certificateFile') }}</template>
             <template v-for="key in entryKeys" :key="key" #[key]="{ record, rowIndex }">
-              <a-date-picker v-if="key === 'issued' || key === 'expires'" v-model="record[key]" allow-clear :placeholder="label('selectDate')" :aria-label="`${label(key)} ${rowIndex + 1}`" :aria-required="key === 'issued'" />
+              <a-date-picker v-if="key === 'issued' || key === 'expires'" v-model="record[key]" value-format="YYYY-MM-DD" allow-clear :placeholder="label('selectDate')" :aria-label="`${label(key)} ${rowIndex + 1}`" :aria-required="key === 'issued'" />
               <a-input v-else v-model="record[key]" :max-length="50" allow-clear :placeholder="t('templateEditor.inputHint', { field: label(key) })" :input-attrs="{ 'aria-label': `${label(key)} ${rowIndex + 1}`, 'aria-required': 'true' }" />
             </template>
             <template #upload="{ record, rowIndex }">
               <div class="file-field">
-                <input :id="`certificate-upload-${rowIndex}`" type="file" accept=".pdf,application/pdf" hidden @change="upload($event, record)" />
-                <div v-if="record.file" class="uploaded-file"><a-link @click="download(record)">{{ record.file.name }}</a-link><a-button type="text" status="danger" @click="record.file = null">{{ label('removeFile') }}</a-button></div>
-                <a-tooltip v-else :content="label('fileHint')"><a-button class="app-btn-neutral" :aria-label="`${label('certificateFile')} ${rowIndex + 1}`" @click="chooseFile(rowIndex)"><template #icon><IconUpload /></template>{{ label('uploadFile') }}</a-button></a-tooltip>
+                <input :id="`certificate-upload-${rowIndex}`" type="file" accept=".pdf,application/pdf" multiple hidden :disabled="entryFiles(record).length >= 5" @change="upload($event, record)" />
+                <div class="file-upload-actions"><a-tooltip :content="label('fileHint')"><a-button class="app-btn-neutral" :disabled="entryFiles(record).length >= 5" :aria-label="`${label('certificateFile')} ${rowIndex + 1}`" @click="chooseFile(rowIndex)"><template #icon><IconUpload /></template>{{ label('uploadFile') }}</a-button></a-tooltip><span class="file-count">{{ entryFiles(record).length }}/5</span></div>
+                <div v-for="(file, fileIndex) in entryFiles(record)" :key="fileIndex" class="uploaded-file">
+                  <IconFilePdf class="file-type-icon" aria-hidden="true" />
+                  <a-link :title="file.name" @click="download({ file })">{{ file.name }}</a-link>
+                  <a-button type="text" status="danger" :aria-label="`${label('removeFile')} ${file.name}`" @click="removeFile(record, fileIndex)">{{ label('removeFile') }}</a-button>
+                </div>
+
               </div>
             </template>
             <template #empty><a-empty :description="label('selectProject')" /></template>
@@ -633,7 +689,7 @@ h2 { font-size: var(--mt-ds-font-title); line-height: var(--mt-ds-line-title); f
 .relations { display: flex; flex-wrap: wrap; gap: var(--mt-ds-space-2); margin-bottom: var(--mt-ds-space-4); }
 .required-marker { color: var(--app-color-danger); margin-right: var(--mt-ds-space-1); }
 .uploaded-file { display: flex; align-items: center; gap: var(--mt-ds-space-2); min-width: 0; }
-.uploaded-file :deep(.arco-link) { min-width: 0; overflow-wrap: anywhere; }
+.uploaded-file :deep(.arco-link) { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 .uploaded-file :deep(.arco-btn) { flex-shrink: 0; }
 .certificate-edit-table :deep(.arco-picker) { width: 100%; }
 /* 批量导入抽屉（DESIGN.md · Batch import baseline）：灰底画布 + 白色内容块 + 56px 头部 + 固定 footer。 */
@@ -653,4 +709,7 @@ h2 { font-size: var(--mt-ds-font-title); line-height: var(--mt-ds-line-title); f
 .certificate-import-notes { padding: 16px; background: var(--app-primary-light-bg); }
 .certificate-import-notes h3 { margin: 0 0 8px; font-size: var(--mt-ds-font-body); }
 .certificate-import-notes ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; color: var(--color-text-2); font-size: var(--mt-ds-font-body); line-height: var(--mt-ds-line-body); }
+.certificate-file-list { display: grid; gap: var(--mt-ds-space-2); }
+.file-upload-actions { display: flex; align-items: center; gap: var(--mt-ds-space-2); }
+.file-count { color: var(--color-text-3); font-size: var(--mt-ds-font-caption); }
 </style>

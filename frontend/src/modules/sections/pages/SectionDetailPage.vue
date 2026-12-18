@@ -1,23 +1,61 @@
 <script setup lang="ts">
 import TaskPauseNotice from '../../projects/components/TaskPauseNotice.vue';
-import { taskPaused, displayedTaskStatus } from '../../projects/data/suspension';
-import { computed } from 'vue';
-import { useRoute } from 'vue-router';
+import { computed, nextTick, ref } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
+import { Message } from '@arco-design/web-vue';
 import AppDetailHeader from '../../../design/components/AppDetailHeader.vue';
+import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
+import SubtaskInformation from '../components/SubtaskInformation.vue';
 import TaskDetailSection from '../../projects/components/TaskDetailSection.vue';
-import { projects } from '../../projects/data/projects';
+import { projects, MOCK_CURRENT_USER } from '../../projects/data/projects';
+import { childLocked } from '../../projects/data/suspension';
 import { items } from '../data/items';
-import { templateRecords } from '../../templates/data/templates';
+import { syncConfiguredVehicles } from '../../vehicle/data/execution';
+import { syncExecutionSections } from '../../task-execution/data/workspace';
+import { syncTechnicalSections } from '../../technical/data/technical';
+import { approveSection, rejectSection } from '../data/execution';
 const route = useRoute();
+const router = useRouter();
 const { t } = useI18n();
 const item = computed(() => items.find(row => row.id === String(route.params.id)));
 const parent = computed(() => projects.value.find(row => row.id === item.value?.project));
-const entries = computed(() => item.value?.entries ?? []);
-const templateLabel = computed(() => item.value ? t(`sectionExecution.templates.${item.value.type}`) : '');
-function templateName(id: string) {
-  const template = templateRecords.value.find(row => row.id === id);
-  return template ? `${template.name} · ${template.version}` : id || '—';
+// Load the same linked execution fixtures used by the filling pages on direct detail visits.
+syncConfiguredVehicles();
+syncTechnicalSections();
+for (const module of ['testing', 'reports', 'certificates'] as const) syncExecutionSections(module);
+/** 审批模式（2026-12-17 用户裁决 + 三轮修复）：`?action=review`、分项为审批中且**当前用户为该分项审批人**时
+ *  渲染审批操作栏；对齐主任务 `TaskExecutionPage`（同样校验 reviewer），执行人构造审批链接不再能自批自过。 */
+const reviewing = computed(() =>
+  !!item.value && route.query.action === 'review' && item.value.status === 'reviewing'
+  && item.value.reviewer === MOCK_CURRENT_USER.accountId
+  && !childLocked(item.value.project, item.value.status));
+const approval = ref<'completed' | 'rejected'>();
+const opinion = ref('');
+const opinionError = ref(false);
+const busy = ref(false);
+const approvalTitle = computed(() => t(approval.value === 'completed' ? 'sections.pass' : 'sections.reject'));
+const approvalLabel = computed(() => t(approval.value === 'completed' ? 'sections.note' : 'sections.rejectReason'));
+function openApproval(result: 'completed' | 'rejected') {
+  if (!reviewing.value || busy.value) return;
+  approval.value = result; opinion.value = ''; opinionError.value = false;
+  nextTick(() => document.getElementById('section-approval-opinion')?.focus());
+}
+function closeApproval() { approval.value = undefined; opinion.value = ''; opinionError.value = false; }
+async function confirmApproval() {
+  if (!approval.value || !reviewing.value || busy.value || !item.value) return;
+  if (!opinion.value.trim() || Array.from(opinion.value).length > 200) { opinionError.value = true; nextTick(() => document.getElementById('section-approval-opinion')?.focus()); return; }
+  busy.value = true;
+  try {
+    const ok = approval.value === 'completed' ? approveSection(item.value.id, opinion.value.trim()) : rejectSection(item.value.id, opinion.value.trim());
+    if (!ok) { Message.warning(t('taskWithdrawal.changed')); return; }
+    // closeApproval 会清空 approval，提示文案需先捕获本次结果，否则通过也会提示驳回文案。
+    const result = approval.value;
+    closeApproval();
+    Message.success(t(result === 'completed' ? 'sections.approved' : 'sections.rejectedMsg'));
+    // 审批完成回到详情态（清掉 action=review，只读查看审批结果）。
+    await router.replace({ path: `/sections/${item.value.id}` });
+  } finally { busy.value = false; }
 }
 </script>
 
@@ -28,23 +66,35 @@ function templateName(id: string) {
       :ancestor-label="t('sections.title')"
       :current-label="t('sections.detail')"
       :nav-aria-label="t('sections.detailBreadcrumb')"
-    />
+    >
+      <!-- 审批操作（2026-12-17 用户二次裁决 + 三次裁决）：三键放顶部操作区块内居右；
+           取消 = 关闭详情页返回上一层级（分项管理列表），非留在本页切只读态。 -->
+      <template v-if="reviewing" #actions>
+        <a-button class="app-btn-neutral" :disabled="busy" @click="router.push('/sections')">{{ t('sections.cancel') }}</a-button>
+        <a-button class="app-btn-neutral" :disabled="busy" @click="openApproval('rejected')">{{ t('sections.reject') }}</a-button>
+        <a-button type="primary" :loading="busy" @click="openApproval('completed')">{{ t('sections.pass') }}</a-button>
+      </template>
+    </AppDetailHeader>
     <template v-if="item && parent"><TaskPauseNotice :project="item.project" :status="item.status" />
       <TaskDetailSection :record="parent" block="task" />
-      <TaskDetailSection :record="parent" block="sections" />
-      <section class="detail-block" :aria-label="t('sectionExecution.info')">
-        <h2>{{ t('sectionExecution.info') }}</h2>
-        <div class="table-scroll">
-          <table class="readonly-table">
-            <thead><tr><th scope="col">{{ t('sections.law') }}</th><th scope="col">{{ templateLabel }}</th><th v-if="item.type === 'technical'" scope="col">{{ t('sectionExecution.externalReview') }}</th></tr></thead>
-            <tbody><tr v-for="entry in entries" :key="entry.id"><td>{{ entry.law || '—' }}</td><td>{{ templateName(entry.template) }}</td><td v-if="item.type === 'technical'">{{ entry.externalReview === undefined ? '—' : entry.externalReview ? t('sections.yes') : t('sections.no') }}</td></tr></tbody>
-          </table>
-          <a-empty v-if="!entries.length" :description="t('sectionDetail.noExecution')" />
-        </div>
-      </section>
+      <TaskDetailSection :record="parent" block="sections" :section-code="item.type" />
+      <SubtaskInformation :project="parent" :section="item" />
       <TaskDetailSection :record="parent" block="timeline" />
     </template>
     <section v-else class="detail-block"><a-empty :description="t('sections.missing')" /></section>
+    <!-- 审批意见弹窗：通过填审批意见，驳回填驳回理由，必填 ≤200 字。 -->
+    <a-modal :visible="!!approval" :width="560" :title="approvalTitle" :mask-closable="false" :esc-to-close="!busy" :closable="!busy" @cancel="closeApproval">
+      <a-form :model="{ opinion }" layout="vertical">
+        <a-form-item required :validate-status="opinionError ? 'error' : undefined" :help="opinionError ? t('sections.required') : undefined">
+          <template #label><AppFieldLabel as="label" for="section-approval-opinion" :text="approvalLabel" /></template>
+          <a-textarea v-model="opinion" :textarea-attrs="{ id: 'section-approval-opinion', 'aria-label': approvalLabel, 'aria-required': true, 'aria-invalid': opinionError }" :max-length="200" show-word-limit :disabled="busy" :auto-size="{ minRows: 4, maxRows: 8 }" @input="opinionError = false" />
+        </a-form-item>
+      </a-form>
+      <template #footer><a-space>
+        <a-button class="app-btn-neutral" :disabled="busy" @click="closeApproval">{{ t('sections.cancel') }}</a-button>
+        <a-button type="primary" :loading="busy" @click="confirmApproval">{{ t('designSystem.confirm') }}</a-button>
+      </a-space></template>
+    </a-modal>
   </main>
 </template>
 
@@ -53,10 +103,4 @@ function templateName(id: string) {
 .section-detail :deep(.detail-ancestor:hover) { background: transparent; }
 .detail-block { padding: var(--mt-ds-space-4); border-radius: var(--mt-ds-control-radius); background: var(--app-surface); min-width: 0; }
 h2 { margin: 0 0 var(--mt-ds-space-3); padding-bottom: var(--mt-ds-space-3); border-bottom: 1px solid var(--app-divider); font-size: var(--mt-ds-font-title); line-height: var(--mt-ds-line-title); font-weight: var(--mt-ds-weight-title); }
-.table-scroll { min-width: 0; overflow-x: auto; }
-.readonly-table { width: 100%; min-width: 600px; border-collapse: separate; border-spacing: 0; font-size: var(--mt-ds-font-body); line-height: var(--mt-ds-line-body); }
-.readonly-table tr { height: 50px; }
-.readonly-table th { height: 50px; background: var(--app-table-header); }
-.readonly-table td { height: 50px; }
-.readonly-table th,.readonly-table td { padding: var(--mt-ds-space-3); border-bottom: 1px solid var(--app-divider); color: var(--color-text-1); font-weight: var(--mt-ds-weight-body); text-align: left; overflow-wrap: anywhere; }
 </style>

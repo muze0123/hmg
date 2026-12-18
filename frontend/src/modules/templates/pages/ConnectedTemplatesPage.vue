@@ -11,7 +11,7 @@ import AppListToolbar from '../../../design/components/AppListToolbar.vue';
 import AppPagination from '../../../design/components/AppPagination.vue';
 import ApiSession from '../../../shared/components/ApiSession.vue';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
-import { currentApiUser, request, kinds, formats, type Schema, type TemplateVersion, type Field, type TaskView, type TaskNode } from '../../../shared/api/hmg';
+import { currentApiUser, request, kinds, formats, type Kind, type Schema, type TemplateVersion, type Field, type TaskView, type TaskNode } from '../../../shared/api/hmg';
 import { usePendingChanges } from '../../../shared/api/usePendingChanges';
 const { t } = useI18n();
 const route=useRoute();
@@ -33,6 +33,20 @@ watch(usage, () => {
 const dirty = computed(() => !!draft.value && JSON.stringify(draft.value) !== initial.value);
 const leave = usePendingChanges(dirty, busy);
 const publish = ref<TemplateVersion>();
+const deleting = ref<TemplateVersion>();
+const referenceKinds = computed<Kind[]>(() => ({ VEHICLE: [], TECHNICAL: ['VEHICLE'], TESTING: ['TECHNICAL'], REPORT: ['TECHNICAL','TESTING'], CERTIFICATE: ['TECHNICAL','REPORT'] }[draft.value?.kind || 'VEHICLE'] as Kind[]));
+function referenceOptions(kind: Kind) { return rows.value.filter(row => row.published && !row.disabled && row.schema.kind === kind && (kind === 'VEHICLE' || row.schema.regulationId === draft.value?.regulationId)); }
+function referenceLabel(row: TemplateVersion) { return `${row.schema.name} · ${row.schema.revision}`; }
+async function availability(row: TemplateVersion) {
+ if (busy.value) return; busy.value = true;
+ try { await request(`/template-versions/${row.id}/availability`, {enabled: !!row.disabled}, 'POST'); await load(); }
+ catch { Message.error(t('connected.saveFailed')); } finally { busy.value = false; }
+}
+async function removeVersion() {
+ if (!deleting.value || busy.value) return; busy.value = true;
+ try { await request(`/template-versions/${deleting.value.id}`, undefined, 'DELETE'); deleting.value = undefined; await load(); }
+ catch { Message.error(t('dependencyGuard.deleteRule')); } finally { busy.value = false; }
+}
 const filtered = computed(() => rows.value.filter(row => `${row.schema.name} ${row.schema.templateId} ${row.schema.revision}`.toLowerCase().includes(applied.value.toLowerCase())));
 let loadGeneration=0;
 async function load() {
@@ -46,7 +60,8 @@ async function load() {
 }
 watch(currentApiUser, user => { rows.value=[];taskRows.value=[];selected.value=undefined;draft.value=undefined;if(user)void load(); }, { immediate:true });
 function create(source?: TemplateVersion) {
-  draft.value=source ? structuredClone(source.schema) : { templateId:'', revision:'1', name:'', kind:'VEHICLE', regulationId:'', fields:[] };
+  draft.value=source ? structuredClone(source.schema) : { templateId:'', revision:'1', name:'', kind:'VEHICLE', regulationId:'', fields:[], referenceVersions: {} };
+  draft.value.referenceVersions ??= {};
   if (source) draft.value.revision='';
   initial.value=JSON.stringify(draft.value); selected.value=undefined;
 }
@@ -57,6 +72,7 @@ async function cancel() { if (await leave.check()) { draft.value=undefined; sele
 async function save() {
   if (!draft.value || busy.value) return;
   if (!draft.value.templateId.trim() || !draft.value.revision.trim() || !draft.value.name.trim() || !draft.value.fields.length || draft.value.fields.some(field => !field.label.trim() || field.format==='TABLE' && field.columns?.some(column=>!column.label.trim()))) { Message.error(t('connected.required')); document.querySelector<HTMLInputElement>('.template-editor input')?.focus(); return; }
+  if (referenceKinds.value.some(kind => !draft.value?.referenceVersions?.[kind])) { Message.error(t('dependencyGuard.invalidReferences')); return; }
   busy.value=true;
   try { await request('/template-versions',draft.value,'POST'); draft.value=undefined; await load(); Message.success(t('connected.created')); }
   catch { Message.error(t('connected.saveFailed')); }
@@ -86,8 +102,8 @@ async function publishVersion() {
           <a-table-column :title="t('connected.templateId')" :width="180"><template #cell="{record}">{{ record.schema.templateId }}</template></a-table-column>
           <a-table-column :title="t('connected.revision')" :width="100"><template #cell="{record}">{{ record.schema.revision }}</template></a-table-column>
           <a-table-column :title="t('connected.kind')" :width="120"><template #cell="{record}">{{ t(`connected.kinds.${record.schema.kind}`) }}</template></a-table-column>
-          <a-table-column :title="t('connected.status')" :width="120"><template #cell="{record}">{{ t(record.published?'connected.published':'connected.unpublished') }}</template></a-table-column>
-          <a-table-column :title="t('connected.actions')" :width="260" fixed="right"><template #cell="{record}"><div class="row-actions"><a-button type="text" @click="selected=record">{{ t('connected.detail') }}</a-button><a-button type="text" @click="create(record)">{{ t('connected.newVersion') }}</a-button><a-dropdown v-if="!record.published" trigger="hover" position="br" popup-container="body" content-class="row-more-dropdown"><a-button size="mini" :aria-label="t('connected.more')"><IconMore /></a-button><template #content><a-doption @click="publish=record">{{ t('connected.publish') }}</a-doption></template></a-dropdown></div></template></a-table-column>
+          <a-table-column :title="t('connected.status')" :width="120"><template #cell="{record}">{{ t(record.published?'connected.published':'connected.unpublished') }}<span v-if="record.disabled"> · {{ t('dependencyGuard.disabled') }}</span></template></a-table-column>
+          <a-table-column :title="t('connected.actions')" :width="260" fixed="right"><template #cell="{record}"><div class="row-actions"><a-button type="text" @click="selected=record">{{ t('connected.detail') }}</a-button><a-button type="text" @click="create(record)">{{ t('connected.newVersion') }}</a-button><a-dropdown trigger="hover" position="br" popup-container="body" content-class="row-more-dropdown"><a-button size="mini" :aria-label="t('connected.more')"><IconMore /></a-button><template #content><a-doption v-if="!record.published" @click="publish=record">{{ t('connected.publish') }}</a-doption><a-doption v-if="record.published" @click="availability(record)">{{ t(record.disabled ? 'templates.enable' : 'templates.disable') }}</a-doption><a-doption v-else @click="deleting=record">{{ t('templates.delete') }}</a-doption></template></a-dropdown></div></template></a-table-column>
         </template><template #empty><a-empty :description="t('connected.empty')" /></template></a-table>
         <AppPagination v-model:current="page" v-model:page-size="size" :total="filtered.length" />
       </section>
@@ -96,8 +112,9 @@ async function publishVersion() {
       <div class="toolbar"><a-button :disabled="busy" @click="cancel">{{ t('connected.back') }}</a-button><a-button v-if="draft" type="primary" :loading="busy" @click="save">{{ t('connected.save') }}</a-button></div>
       <AppFormLayout v-if="draft"><a-form :model="draft" layout="vertical">
         <a-form-item v-for="key in ['templateId','revision','name'] as const" :key="key" required><template #label><AppFieldLabel :text="t(`connected.${key}`)" /></template><a-input v-model="draft[key]" :input-attrs="{'aria-label': t(`connected.${key}`)}" /></a-form-item>
-        <a-form-item required><template #label><AppFieldLabel :text="t('connected.kind')" /></template><a-select v-model="draft.kind" :aria-label="t('connected.kind')"><a-option v-for="kind in kinds" :key="kind" :value="kind">{{ t(`connected.kinds.${kind}`) }}</a-option></a-select></a-form-item>
+        <a-form-item required><template #label><AppFieldLabel :text="t('connected.kind')" /></template><a-select v-model="draft.kind" @change="draft.referenceVersions = {}" :aria-label="t('connected.kind')"><a-option v-for="kind in kinds" :key="kind" :value="kind">{{ t(`connected.kinds.${kind}`) }}</a-option></a-select></a-form-item>
         <a-form-item v-if="draft.kind!=='VEHICLE'" required><template #label><AppFieldLabel :text="t('connected.regulationId')" /></template><a-input v-model="draft.regulationId" :input-attrs="{'aria-label': t('connected.regulationId')}" /></a-form-item>
+        <a-form-item v-for="kind in referenceKinds" :key="kind" required><template #label><AppFieldLabel :text="t('executionWorkspace.referenceTemplate') + ' · ' + t(`connected.kinds.${kind}`)" /></template><a-select v-if="draft.referenceVersions" v-model="draft.referenceVersions[kind]" allow-clear :aria-label="t(`connected.kinds.${kind}`)"><a-option v-for="row in referenceOptions(kind)" :key="row.id" :value="row.id">{{ referenceLabel(row) }}</a-option></a-select></a-form-item>
         <div v-for="(field,index) in draft.fields" :key="field.id" class="field-editor">
           <a-form-item required><template #label><AppFieldLabel :text="t('connected.fieldName')" /></template><a-input v-model="field.label" :input-attrs="{'aria-label': t('connected.fieldName')}" /></a-form-item>
           <a-form-item><template #label><AppFieldLabel :text="t('connected.format')" /></template><a-select v-model="field.format" :aria-label="t('connected.format')" @change="setFormat(field)"><a-option v-for="format in formats" :key="format" :value="format">{{ t(`connected.formats.${format}`) }}</a-option></a-select></a-form-item>
@@ -113,6 +130,7 @@ async function publishVersion() {
     </section>
     <ConfirmDialog :visible="leave.visible.value" unsaved :title="t('connected.unsaved')" @update:visible="leave.finish(false)" @confirm="leave.finish(true)" />
     <ConfirmDialog :visible="!!publish" :title="t('connected.publishConfirm')" :ok-loading="busy" :dismissible="!busy" @update:visible="publish=undefined" @confirm="publishVersion" />
+  <ConfirmDialog :visible="!!deleting" :title="t('templates.deleteTitle')" :description="t('dependencyGuard.deleteRule')" :ok-loading="busy" :dismissible="!busy" @update:visible="deleting=undefined" @confirm="removeVersion" />
   </section></ApiSession>
 </template>
 <style scoped>

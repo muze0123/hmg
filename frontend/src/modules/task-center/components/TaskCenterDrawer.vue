@@ -24,7 +24,7 @@ const createDefaultFilters = (): TaskFilters => ({ module: undefined, operator: 
 const draftFilters = ref<TaskFilters>(createDefaultFilters());
 const appliedFilters = ref<TaskFilters>(createDefaultFilters());
 const page = ref(1);
-const pageSize = ref(10);
+const pageSize = ref(20) /* 2026-12-16 用户裁决：默认 20 条/页 */;
 const jumpPage = ref(1);
 
 /* 抽屉内不提供筛选条件设置 / 列设置（DESIGN.md · Drawer 抽屉样式无此设计）：

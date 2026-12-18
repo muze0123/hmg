@@ -114,7 +114,7 @@ try {
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   const name = page.getByRole('textbox', { name: 'Name', exact: true });
   const formWidth = await page.locator('.mt-pattern-editor .mt-form-layout').evaluate(element => element.getBoundingClientRect().width);
-  check(Math.abs(formWidth - 500) < 1, 'Form control column is 500px');
+  check(Math.abs(formWidth - 400) < 1, 'AppFormLayout follows the approved 400px detail-form contract');
   await name.fill('');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   check(await page.getByText('Enter a name', { exact: true }).isVisible(), 'Required validation preserves drawer');

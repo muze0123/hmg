@@ -54,7 +54,7 @@ type FilterKey = keyof typeof defaultFilters;
 const filters = reactive({ ...defaultFilters });
 const applied = ref({ ...defaultFilters });
 const current = ref(1);
-const pageSize = ref(10);
+const pageSize = ref(20) /* 2026-12-16 用户裁决：默认 20 条/页 */;
 const filterOpen = ref(false);
 const columnOpen = ref(false);
 const filterKeys = Object.keys(defaultFilters) as FilterKey[];
@@ -159,10 +159,20 @@ type ListAction = 'view' | 'edit' | 'approve' | 'withdraw' | 'delete';
 function actions(record: ExportTemplateDraft): ListAction[] {
   const result: ListAction[] = ['view'];
   if (canEditExportTemplate(record)) result.push('edit');
+  // 2026-12-17 终版裁决：撤回=提交人专属、审批=审批人专属，两者同一人可共存（不再互斥）。
   if (canWithdrawExportTemplate(record)) result.push('withdraw');
-  else if (canReviewExportTemplate(record)) result.push('approve');
+  if (canReviewExportTemplate(record)) result.push('approve');
   if (canDeleteExportTemplate(record)) result.push('delete');
   return result;
+}
+/** 审批中行把全部业务操作（详情/撤回/审批）直显、仅删除进「更多」，与证书管理同款；其余状态沿用前 2 项直显。 */
+function directActions(record: ExportTemplateDraft): ListAction[] {
+  const acts = actions(record);
+  return record.status === 'REVIEWING' ? acts.filter(action => action !== 'delete') : acts.slice(0, 2);
+}
+function overflowActions(record: ExportTemplateDraft): ListAction[] {
+  const acts = actions(record);
+  return record.status === 'REVIEWING' ? acts.filter(action => action === 'delete') : acts.slice(2);
 }
 const confirmation = ref<{ action: 'withdraw' | 'delete'; record: ExportTemplateDraft }>();
 const working = ref(false);
@@ -277,13 +287,13 @@ async function confirmAction() {
                   <a-table-column :title="t('templateExport.actions')" :width="155" fixed="right">
                     <template #cell="{ record }">
                       <div class="row-actions">
-                        <a-button v-for="action in actions(record).slice(0, 2)" :key="action" type="text" size="mini"
+                        <a-button v-for="action in directActions(record)" :key="action" type="text" size="mini"
                           :status="action === 'delete' ? 'danger' : 'normal'" @click="runAction(action, record)">{{ t(`templates.${action}`) }}</a-button>
-                        <a-dropdown v-if="actions(record).length > 2" trigger="hover" position="br" content-class="row-more-dropdown"
+                        <a-dropdown v-if="overflowActions(record).length" trigger="hover" position="br" content-class="row-more-dropdown"
                           @select="action => runAction(action as ListAction, record)">
                           <a-button type="text" size="mini" :aria-label="t('templates.more')" :title="t('templates.more')"><IconMore /></a-button>
                           <template #content>
-                            <a-doption v-for="action in actions(record).slice(2)" :key="action" :value="action" class="row-more-danger">{{ t(`templates.${action}`) }}</a-doption>
+                            <a-doption v-for="action in overflowActions(record)" :key="action" :value="action" class="row-more-danger">{{ t(`templates.${action}`) }}</a-doption>
                           </template>
                         </a-dropdown>
                       </div>

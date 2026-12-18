@@ -57,7 +57,7 @@ watch([() => route.name, () => localeStore.locale], revealActiveNavigation);
   <a-layout class="default-layout">
     <a-layout-header class="default-layout-header">
       <div class="shell-leading">
-        <router-link class="default-brand" to="/audit" aria-label="HMG">
+        <router-link class="default-brand" to="/workbench" aria-label="HMG">
           <span class="default-brand-mark" aria-hidden="true"><img :src="hmgLogo" alt="" /></span>
           <strong>HMG</strong>
         </router-link>
@@ -127,3 +127,8 @@ watch([() => route.name, () => localeStore.locale], revealActiveNavigation);
     <TaskCenterDrawer />
   </a-layout>
 </template>
+
+<style scoped>
+@media (max-width: 700px) {
+}
+</style>

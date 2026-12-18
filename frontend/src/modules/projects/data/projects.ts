@@ -1,6 +1,7 @@
 import { MAIN_TASK_STATUSES, aggregateTaskStatus, type TaskStatus } from '../../../shared/taskLifecycle';
 import { ref } from 'vue';
-import { sectionSeeds } from '../../sections/data/fixtures';
+import { fixtureRegulationScope } from './regulationCatalog';
+import { sectionSeeds, ensureSectionSeeds } from '../../sections/data/fixtures';
 
 /** 任务类型：分项任务（由子项审批状态派生父任务状态）/ 独立任务（状态手动维护） */
 export type ProjectType = 'section' | 'standalone';
@@ -30,11 +31,16 @@ export interface SubTask {
   executor: string;
   reviewer: string;
   template: string;
+  /** 审批中撤回后返回进行中返工；重新提交审批后清除。 */
+  returnedFromReview?: boolean;
 }
 
 export interface Attachment { name: string; size: number }
 
 export interface TaskExecutionDraft {
+  regulationRegion?: string;
+  regulationCountry?: string;
+  regulations?: string[];
   brand: string;
   series: string;
   model: string;
@@ -42,17 +48,23 @@ export interface TaskExecutionDraft {
 }
 
 export interface TaskHistoryEvent {
+  round?: number;
   id: string;
   action: 'create' | 'draft' | 'execute' | 'review' | 'resubmit' | 'approve' | 'reject' | 'complete' | 'pause' | 'withdraw' | 'void';
   actor: string; time: string; taskCodes: string[];
   comment?: string; sourceId?: string;
   // Snapshot event context; later task edits must not rewrite historical content.
   taskName?: string; nextActor?: string;
+  regulations?: { region: string; country: string; laws: string[] };
   vehicle?: { brand: string; series: string; model: string };
   taskConfigs?: { code: string; target: string; template: string }[];
 }
 
 export interface Project {
+  regulationReferences?: { id: string; code: string; name: string; version: string; region: string; country: string }[];
+  regulationRegion?: string;
+  regulationCountry?: string;
+  regulations?: string[];
   descendantsPaused?: boolean;
   /** All section approvals finished; the main task awaits its own approval. */
   sectionApprovalReady?: boolean;
@@ -70,6 +82,10 @@ export interface Project {
   priority: TaskPriority;
   status: ProjectStatus;
   owner: string;
+  /** 主任务审批人（2026-12-17 用户裁决）：主任务由 OpenData 平台下发，审批人取自 OpenData 流程配置快照，
+   *  HMG 只读展示；演示数据统一模拟为李四，审批示例按场景覆盖。与 owner 共同决定审批中行的操作：
+   *  负责人可撤回、审批人可审批，两者可共存。 */
+  reviewer?: string;
   /** 审计字段：系统自动填充且只读（需求3） */
   creator: string;
   createdAt: string;
@@ -122,30 +138,52 @@ export function nextProjectId(records: Project[] = projects.value): string {
 }
 
 /**
- * 分项类型任务：由子项审批状态派生父任务状态（需求4 四条规则）。
- * - 子项都审批通过 → 已完成
- * - 有审批驳回、有审批通过（不论是否还有进行中）→ 进行中
- * - 没有审批驳回、都在审批中、没有进行中 → 审批中
- * - 其余（如全未开始）→ 待处理
+ * 分项类型任务：由子项审批状态派生父任务状态。
+ * 2026-12-17 三级状态机（用户裁决）：上级只有在下级全部审批通过（completed）后才进入自己的
+ * 审批流程；下级在审（reviewing）不等同于通过，上级保持「进行中」。
  */
 export function deriveSectionStatus(subTasks: SubTask[]): ProjectStatus {
   return aggregateTaskStatus(subTasks.map(task => task.status));
 }
 
-/** Terminal workflow states override child-derived progress states. */
+/**
+ * 主任务状态（2026-12-17 用户裁决）：
+ * - 终态（已撤回 / 已作废 / 已驳回 / 已完成）保持业务结果；
+ * - 任一主任务下所有分项任务全部审批通过（completed）→ 主任务进入「审批中」；
+ * - 其余分项类型任务按子项聚合（下级在审 / 进行中 / 未通过都保持进行中，不提前进审批中）。
+ */
 export function projectStatus(record: Project): ProjectStatus {
-  if (record.status === 'withdrawn' || record.status === 'voided' || record.status === 'rejected') return record.status;
+  if (record.status === 'withdrawn' || record.status === 'voided' || record.status === 'rejected' || record.status === 'completed') return record.status;
   if (record.sectionApprovalReady) return 'reviewing';
+  if (record.subTasks.length && record.subTasks.every(task => task.status === 'completed')) return 'reviewing';
   if (record.type !== 'section') return record.status;
   const derived = deriveSectionStatus(record.subTasks);
+  if (derived === 'completed') return 'reviewing';
   // A submitted parent remains active while child tasks await their own configuration.
   return derived === 'pending' && record.status === 'active' ? 'active' : derived;
 }
 
-/** Local transition until the task API contract is available. Guard again at confirmation. */
+/** 分项/子项状态变化后同步主任务聚合状态：全部分项通过 → 审批中；退回返工 → 回到进行中。 */
+export function syncProjectApproval(record: Project) {
+  if (!record || ['withdrawn', 'voided', 'rejected', 'completed'].includes(record.status)) return;
+  if (record.subTasks.length && record.subTasks.every(task => task.status === 'completed')) {
+    // 进入审批中时必须存在审批人（OpenData 流程配置快照；历史/缺省记录按演示默认值补齐）。
+    record.reviewer ||= '李四';
+    record.sectionApprovalReady = true;
+    record.status = 'reviewing';
+    return;
+  }
+  if (record.sectionApprovalReady) {
+    record.sectionApprovalReady = false;
+    if (record.status === 'reviewing') record.status = 'active';
+  }
+}
+
+/** Local transition until the task API contract is available. Guard again at confirmation.
+ *  数据层复核：仅审批中且当前用户为负责人可撤回（列表/详情入口已按身份收敛，此处防直达调用）。 */
 export function withdrawProject(id: string): boolean {
   const record = projects.value.find(task => task.id === id);
-  if (!record || projectStatus(record) !== 'reviewing') return false;
+  if (!record || projectStatus(record) !== 'reviewing' || record.owner !== MOCK_CURRENT_USER.name) return false;
   const time = nowText();
   record.status = 'withdrawn';
   record.descendantsPaused = true;
@@ -153,6 +191,33 @@ export function withdrawProject(id: string): boolean {
   record.updatedAt = time;
   record.history ??= [];
   record.history.push({ id: crypto.randomUUID(), action: 'withdraw', actor: MOCK_CURRENT_USER.name, time, taskCodes: [], taskName: record.name });
+  return true;
+}
+
+/** 主任务审批决定（2026-12-17）：审批中 → 已完成（通过）/ 已驳回（驳回），意见写入处理时间线。
+ *  - 数据层复核：仅审批中且当前用户为主任务审批人可裁决（防直达越权）；
+ *  - 审批通过：写实际结束日期，追加「审批通过（含意见）」与「任务完成」两条时间线事件；
+ *  - 审批驳回：状态置已驳回，下一处理人为负责人；审批人记入处理人记录（handledBy），
+ *    执行提交由执行抽屉把提交人记入处理人记录。 */
+export function decideProject(id: string, result: 'completed' | 'rejected', opinion: string): boolean {
+  const record = projects.value.find(task => task.id === id);
+  if (!record || projectStatus(record) !== 'reviewing' || record.reviewer !== MOCK_CURRENT_USER.name) return false;
+  const time = nowText();
+  record.status = result;
+  record.sectionApprovalReady = false;
+  if (result === 'completed') record.actualEnd = time.slice(0, 10);
+  record.updater = MOCK_CURRENT_USER.name;
+  record.updatedAt = time;
+  record.handledBy = Array.from(new Set([...(record.handledBy ?? []), MOCK_CURRENT_USER.name]));
+  record.history ??= [];
+  record.history.push({
+    id: crypto.randomUUID(), action: result === 'completed' ? 'approve' : 'reject',
+    actor: MOCK_CURRENT_USER.name, time, taskCodes: [], taskName: record.name, comment: opinion,
+    nextActor: result === 'rejected' ? record.owner : undefined,
+  });
+  if (result === 'completed') {
+    record.history.push({ id: crypto.randomUUID(), action: 'complete', actor: MOCK_CURRENT_USER.name, time, taskCodes: [], taskName: record.name });
+  }
   return true;
 }
 
@@ -177,6 +242,8 @@ export function createProject(input: CreateProjectInput): Project {
     priority: input.priority,
     status: 'pending',
     owner: MOCK_CURRENT_USER.name,
+    /** 审批人模拟 OpenData 流程配置下发快照；HMG 只读展示。 */
+    reviewer: '李四',
     creator: MOCK_CURRENT_USER.name,
     createdAt: now.slice(0, 16),
     deadline: input.deadline ?? '',
@@ -226,6 +293,8 @@ function build(seedIndex: number, overrides: Partial<Project>): Project {
     priority: (overrides.priority ?? PRIORITY_CODES[seedIndex % 4]) as TaskPriority,
     status,
     owner: overrides.owner ?? people[seedIndex % 3]!,
+    // 主任务由 OpenData 平台下发，审批人取 OpenData 流程配置快照；演示数据统一模拟为李四（审批示例按场景覆盖）。
+    reviewer: overrides.reviewer ?? '李四',
     creator: overrides.creator ?? '王建国',
     createdAt: overrides.createdAt ?? '2026-11-01 09:00',
     deadline: overrides.deadline ?? '2026-12-31',
@@ -248,7 +317,10 @@ const seeds: Project[] = [
   build(3, { name: 'OTA 升级安全评估', status: 'reviewing', priority: 'high', type: 'standalone', owner: '张三', brand: '品牌2', series: 'S3', model: 'M4', subTasks: TASK_CODES.map(code => ({ ...sub(code, 'reviewing'), target: '2026-11-30', template: code === 'vehicle' ? 'vehicle-TPL-1' : '' })) }),
   build(4, { name: '数据出境安全评估', status: 'completed', priority: 'urgent', type: 'standalone', owner: '李四', actualEnd: '2026-11-06', brand: '品牌1', series: 'S1', model: 'M1', subTasks: TASK_CODES.map(code => ({ ...sub(code, 'completed'), target: '2026-11-05' })) }),
   build(5, { name: '用户画像合规整改', status: 'withdrawn', priority: 'low', type: 'standalone', owner: '王五' }),
-  build(6, { name: '座舱摄像头合规评估', status: 'voided', priority: 'medium', type: 'standalone', owner: '张三' }),
+  // 已作废示例（2026-12-17 用户裁决：作废仅在 OpenData 平台操作，HMG 只读展示同步状态）：
+  // 保留完整执行配置（车辆信息 / 法规范围由 fixtureRegulationScope 注入 / 车型子项已作废），
+  // 时间线含作废事件与作废原因，用于演示终态只读（行操作仅【详情】、详情顶部无操作）。
+  build(6, { name: '座舱摄像头合规评估', status: 'voided', priority: 'medium', type: 'standalone', owner: '张三', brand: '品牌1', series: 'S1', model: 'M1', description: '座舱摄像头采集范围、存储期限与脱敏措施合规评估（流程由 OpenData 平台终止）。', subTasks: [{ ...sub('vehicle', 'voided', '张三', '李四'), target: '2026-11-30', template: 'TPL-1-3' }] }),
   // 分项任务：子项都审批通过 → 已完成
   build(7, { name: '整车合规分项任务', type: 'section', status: 'completed', brand: '品牌2', series: 'S3', model: 'M4', subTasks: [sub('vehicle', 'completed'), sub('technical', 'completed'), sub('testing', 'completed')] }),
   // 分项任务：有驳回、有通过、有进行中 → 进行中
@@ -260,14 +332,21 @@ const seeds: Project[] = [
   build(11, { name: '充电接口合规评估', status: 'pending', priority: 'low', type: 'standalone', owner: '李四' }),
   build(12, { name: '定位数据采集合规', status: 'submitting', priority: 'medium', type: 'standalone', owner: '王五' }),
   build(13, { name: '云端服务数据合规', status: 'active', priority: 'high', type: 'standalone', owner: '张三', brand: '品牌2', series: 'S3', model: 'M4', subTasks: TASK_CODES.map(code => ({ ...sub(code, code === 'vehicle' ? 'completed' : code === 'technical' ? 'active' : 'pending'), target: '2026-11-30', template: code === 'vehicle' ? 'vehicle-TPL-2' : code === 'technical' ? 'technical-TPL-1' : '' })) }),
-  build(14, { name: '车联网通信安全评估', status: 'reviewing', priority: 'urgent', type: 'standalone', owner: '李四', brand: '品牌1', series: 'S1', model: 'M2', subTasks: ['vehicle', 'testing', 'report'].map(code => ({ ...sub(code, 'reviewing', '李四', '王五'), target: '2026-11-30', template: code === 'vehicle' ? 'vehicle-TPL-2' : '' })) }),
+  build(14, { name: '车联网通信安全评估', status: 'withdrawn', priority: 'urgent', type: 'section', owner: '李四', brand: '品牌1', series: 'S1', model: 'M2', subTasks: ['vehicle', 'testing', 'report'].map(code => ({ ...sub(code, 'reviewing', '李四', '王五'), target: '2026-11-30', template: code === 'vehicle' ? 'vehicle-TPL-2' : '' })) }),
   build(15, { name: '供应商数据合规审计', status: 'completed', priority: 'medium', type: 'standalone', owner: '王五', actualEnd: '2026-11-09', brand: '品牌2', series: 'S3', model: 'M5', subTasks: ['technical', 'certificate', 'report'].map(code => ({ ...sub(code, 'completed'), target: '2026-11-08' })) }),
   build(16, { name: '历史数据清理专项', status: 'withdrawn', priority: 'low', type: 'standalone', owner: '张三' }),
-  build(17, { name: '车辆数据分类分级评估', status: 'rejected', priority: 'high', owner: MOCK_CURRENT_USER.name, brand: '', series: '', model: '' }),
+  // 已驳回返工示例（2026-12-17 用户裁决：已驳回计入待办、可编辑重新提交）：携带完整执行配置
+  // （车型/法规信息由 fixtureRegulationScope 按 PROJ-0018 注入；仅车型子项，不派生分项管理额外种子行），
+  // 保证「待处理的 → 编辑 → 提交」可闭环回到进行中。
+  build(17, { name: '车辆数据分类分级评估', status: 'rejected', priority: 'high', owner: MOCK_CURRENT_USER.name, brand: '品牌1', series: 'S1', model: 'M1', subTasks: [{ ...sub('vehicle', 'active', MOCK_CURRENT_USER.name, '李四'), target: '2026-12-15', template: 'TPL-1-3' }] }),
+  // 2026-12-17 主任务聚合示例：全部分项任务审批通过（completed）→ 主任务状态「审批中」。
+  build(18, { name: '整车电子电气分项任务', type: 'section', status: 'active', priority: 'high', subTasks: [sub('vehicle', 'completed'), sub('technical', 'completed'), sub('testing', 'completed')] }),
 ];
 
 // Templates for non-vehicle types belong to section execution entries, not main task configuration.
 for (const task of seeds) for (const child of task.subTasks) if (child.code !== 'vehicle') child.template = '';
+// 主任务撤回闩锁种子（2026-12-16 用户裁决演示数据）：撤回的分项型主任务，其下级统一显示已撤回并只读。
+for (const task of seeds) if (task.status === 'withdrawn' && task.type === 'section') task.descendantsPaused = true;
 
 // Local historical fixtures exercise the lifecycle. These are not recovered server audit records.
 for (const task of seeds) {
@@ -302,6 +381,11 @@ for (const task of seeds) {
   if (stage === 'completed') task.history.push(event('approve', '16'), event('complete', '17'));
 }
 
+// Rebuild missing linked section fixtures and main scopes from a shared deterministic catalog.
+for (const task of seeds) {
+  if (task.subTasks.length) Object.assign(task, fixtureRegulationScope(task.id));
+  ensureSectionSeeds(task.id, task.subTasks);
+}
 // Section fixtures are linked before exporting task state, so direct loads of either module agree.
 for (const task of seeds) {
   const sections = sectionSeeds.filter(row => row.project === task.id);
@@ -320,7 +404,9 @@ for (const task of seeds) {
   }
   if (task.brand === '品牌2' && task.series !== 'S3') { task.series = 'S3'; task.model = 'M4'; }
   for (const child of task.subTasks) child.template = child.code === 'vehicle' ? 'TPL-1-3' : '';
-  task.status = task.status === 'completed' ? 'completed' : 'active';
+  // 终态保真（2026-12-16 修复）：主任务撤回/作废/驳回是明确业务结果，
+  // 不得被 section 种子回写覆盖为 active（撤回闩锁依赖 status='withdrawn' + descendantsPaused）。
+  if (!['withdrawn', 'voided', 'rejected', 'completed'].includes(task.status)) task.status = 'active';
   if (task.status === 'completed') task.actualEnd = '2026-11-12';
   const history: TaskHistoryEvent[] = [];
   const event = (id: string, action: TaskHistoryEvent['action'], time: string, actor: string, taskCodes: string[] = [], nextActor?: string) => {
@@ -379,14 +465,22 @@ const vehicleScenarios = [
   { name: 'M3 车型配置资料填写', status: 'submitting' },
   { name: 'M4 车型配置补充核对', status: 'withdrawn' },
   { name: 'M5 车型配置变更终止', status: 'voided' },
-  { name: 'M1 车型配置参数审批', status: 'reviewing' },
+  { name: 'M1 车型配置参数审批', status: 'reviewing' as const, reviewIdentity: 'reviewer' as const },
+  { name: 'M6 车型配置复核审批', status: 'reviewing' as const, reviewIdentity: 'submitter' as const },
+  // 2026-12-17 终版裁决：审批中三态示例——仅审批人（详情/审批）、仅提交人（详情/撤回）、提交人=审批人（三键）。
+  { name: 'M7 车型配置终审复核', status: 'reviewing' as const, reviewIdentity: 'both' as const },
 ] as const;
 for (const [index, scenario] of vehicleScenarios.entries()) {
+  // 审批身份：reviewer=仅当前用户为审批人（张三提交/王建国审批）；submitter=仅当前用户为提交人；both=同一人。
+  const vehiclePeople = scenario.status === 'reviewing'
+    ? scenario.reviewIdentity === 'reviewer' ? { executor: people[0]!, reviewer: MOCK_CURRENT_USER.name }
+      : scenario.reviewIdentity === 'submitter' ? { executor: MOCK_CURRENT_USER.name, reviewer: people[1]! }
+      : { executor: MOCK_CURRENT_USER.name, reviewer: MOCK_CURRENT_USER.name }
+    : { executor: MOCK_CURRENT_USER.name, reviewer: people[1]! };
   const task = build(19 + index, { name: scenario.name, status: 'active', owner: MOCK_CURRENT_USER.name,
-    brand: index === 2 || index === 3 ? '品牌2' : '品牌1', series: index === 1 ? 'S2' : index === 2 || index === 3 ? 'S3' : 'S1', model: ['M2', 'M3', 'M4', 'M5', 'M1'][index]!, priority: 'medium',
+    brand: index === 2 || index === 3 ? '品牌2' : '品牌1', series: index === 1 ? 'S2' : index === 2 || index === 3 ? 'S3' : 'S1', model: ['M2', 'M3', 'M4', 'M5', 'M1', 'M6', 'M7'][index]!, priority: 'medium',
     subTasks: [{ code: 'vehicle', status: scenario.status, target: '2026-12-30', template: 'TPL-1-3',
-      executor: scenario.status === 'reviewing' ? people[0]! : MOCK_CURRENT_USER.name,
-      reviewer: scenario.status === 'reviewing' ? MOCK_CURRENT_USER.name : people[1]! }],
+      executor: vehiclePeople.executor, reviewer: vehiclePeople.reviewer }],
   });
   const add = (action: TaskHistoryEvent['action'], day: string, actor: string, taskCodes: string[]) => {
     task.history!.push({ id: `${task.id}-${action}-${task.history!.length}`, action, actor, time: `2026-11-${day} 09:00:00`, taskCodes, taskName: task.name });
@@ -405,6 +499,23 @@ for (const [index, scenario] of vehicleScenarios.entries()) {
   seeds.push(task);
 }
 
+// 作废示例（2026-12-17 用户裁决）：主任务作废由 OpenData 平台操作并同步状态到 HMG；
+// HMG 侧不提供作废入口，仅展示同步后的「已作废」终态、作废事件与作废原因。
+const voidedSample = seeds.find(task => task.id === 'PROJ-0007');
+if (voidedSample) {
+  const voidEvent = voidedSample.history?.find(event => event.action === 'void');
+  const history = (voidedSample.history ?? []).filter(event => ['create', 'review', 'approve'].includes(event.action));
+  history.push({
+    id: 'PROJ-0007-execute', action: 'execute', actor: voidedSample.owner, time: '2026-11-05 10:30:00', taskCodes: [], taskName: voidedSample.name,
+    vehicle: { brand: voidedSample.brand, series: voidedSample.series, model: voidedSample.model },
+    taskConfigs: voidedSample.subTasks.map(({ code, target, template }) => ({ code, target, template })),
+  });
+  if (voidEvent) history.push({ ...voidEvent, time: '2026-11-06 10:00:00', actor: '李四', comment: 'OpenData 平台流程配置调整，该任务流程终止。' });
+  voidedSample.history = history;
+  voidedSample.updatedAt = '2026-11-06 10:00:00';
+  voidedSample.updater = '李四';
+}
+
 // Vehicle fixtures reference the actual completed templates used by the execution workflow.
 for (const task of seeds) {
   const child = task.subTasks.find(child => child.code === 'vehicle');
@@ -414,5 +525,45 @@ for (const task of seeds) {
   for (const event of task.history || []) {
     for (const config of event.taskConfigs || []) if (config.code === 'vehicle') config.template = child.template;
   }
+}
+for (const task of seeds) {
+  if (task.subTasks.length && !task.regulations?.length) Object.assign(task, fixtureRegulationScope(task.id));
+  for (const event of task.history ?? []) {
+    if (task.regulations?.length && ['execute', 'draft'].includes(event.action) && !event.regulations) event.regulations = {
+      region: task.regulationRegion!, country: task.regulationCountry!, laws: [...task.regulations],
+    };
+  }
+}
+/* 主任务审批示例（2026-12-17 用户裁决）：审批中 × 当前用户身份的三种组合，
+   分别演示操作列【详情·撤回】/【详情·审批】/【详情·撤回·审批】。
+   owner=当前用户→可撤回，reviewer=当前用户→可审批，两者可共存（身份共存口径）。 */
+const approvalScenarios = [
+  { name: '整车数据安全终审', owner: MOCK_CURRENT_USER.name, reviewer: people[1]! },
+  { name: '车联网服务数据终审', owner: people[0]!, reviewer: MOCK_CURRENT_USER.name },
+  { name: '智能座舱数据终审', owner: MOCK_CURRENT_USER.name, reviewer: MOCK_CURRENT_USER.name },
+] as const;
+for (const [index, scenario] of approvalScenarios.entries()) {
+  const task = build(25 + index, {
+    name: scenario.name, status: 'reviewing', type: 'standalone', priority: 'high',
+    owner: scenario.owner, reviewer: scenario.reviewer,
+    brand: '品牌1', series: 'S1', model: 'M1',
+  });
+  task.history = [
+    { id: `${task.id}-create`, action: 'create', actor: task.creator, time: task.createdAt, taskCodes: [], taskName: task.name, nextActor: scenario.reviewer },
+    { id: `${task.id}-review`, action: 'review', actor: scenario.owner, time: '2026-12-10 10:00:00', taskCodes: [], taskName: task.name, nextActor: scenario.reviewer },
+  ];
+  task.updatedAt = '2026-12-10 10:00:00';
+  seeds.push(task);
+}
+/* 待办示例（2026-12-17 用户纠偏）：「待处理的」页签只纳入待我办理的状态，补齐当前用户名下的
+   待处理（【详情·执行】）与待提交（【详情·编辑】），与审批中三种组合共同覆盖待办操作列全集。 */
+const todoScenarios = [
+  { name: '车载网络数据合规评估', status: 'pending' as const },
+  { name: '用户数据导出合规核查', status: 'submitting' as const },
+];
+for (const [index, scenario] of todoScenarios.entries()) {
+  const task = build(28 + index, { name: scenario.name, status: scenario.status, type: 'standalone', priority: 'medium', owner: MOCK_CURRENT_USER.name });
+  task.history = [{ id: `${task.id}-create`, action: 'create', actor: task.creator, time: task.createdAt, taskCodes: [], taskName: task.name }];
+  seeds.push(task);
 }
 export const projects = ref<Project[]>(seeds);

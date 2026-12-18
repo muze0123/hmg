@@ -28,7 +28,7 @@ const timelineRecord = computed<Project | undefined>(() => {
   reviews.forEach((review, index) => {
     if (consumed.has(index) || !['completed', 'rejected'].includes(review.result)) return;
     events.push({ id: `${props.record.id}-review-${index}`, action: review.result === 'completed' ? 'approve' : 'reject',
-      actor: review.actor || '—', time: review.time, taskCodes: [props.moduleCode], sourceId: props.record.id,
+      round: review.round || 1, actor: review.actor || '—', time: review.time, taskCodes: [props.moduleCode], sourceId: props.record.id,
       taskName: props.record.name, comment: review.opinion });
   });
   return { ...source, id: props.record.id, name: props.record.name, history: events };

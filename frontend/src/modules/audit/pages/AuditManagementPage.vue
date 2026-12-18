@@ -128,7 +128,7 @@ const hasApplied = computed(() => Boolean(
 
 const sortDirection = ref<'ascend' | 'descend'>('descend');
 const page = ref(1);
-const pageSize = ref(10);
+const pageSize = ref(20) /* 2026-12-16 用户裁决：默认 20 条/页 */;
 const jumpPage = ref(1);
 
 const totalPages = computed(() => Math.max(1, Math.ceil(filteredRows.value.length / pageSize.value)));

@@ -1,7 +1,12 @@
-/** Suspension is an inherited restriction, never a replacement for stored progress. */
-export function isSuspended(status: string, parentWithdrawn: boolean): boolean {
-  return parentWithdrawn && !['completed', 'voided'].includes(status.toLowerCase());
+import { migrateTaskStatus } from './taskLifecycle.ts';
+
+/** Main-task withdrawal gates every associated child, including completed records. */
+export function isWithdrawnLocked(_status: string, parentWithdrawn: boolean): boolean {
+  return parentWithdrawn;
 }
-export function effectiveTaskStatus(status: string, parentWithdrawn: boolean): string {
-  return isSuspended(status, parentWithdrawn) ? 'paused' : status;
+
+/** Display the withdrawal before consulting the child's own state. */
+export function effectiveChildStatus(status: string, parentWithdrawn: boolean): string {
+  if (isWithdrawnLocked(status, parentWithdrawn)) return 'withdrawn';
+  return migrateTaskStatus(status);
 }

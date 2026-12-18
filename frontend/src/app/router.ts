@@ -57,6 +57,7 @@ const router = createRouter({
       path: '/messages',
       name: 'messages',
       component: () => import('../modules/dashboard/pages/MessageCenterPage.vue'),
+      meta: { layout: 'product', hideSidebar: true },
     },
     ...pendingNavigationItems.map((item) => ({
       path: item.path,

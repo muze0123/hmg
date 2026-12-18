@@ -13,10 +13,12 @@ import {
   type AppLocale,
 } from '../locale';
 
-/** Arco 组件库自己的语言包，和 vue-i18n 的语言一一对应 */
+/** Arco 组件库自己的语言包，和 vue-i18n 的语言一一对应。
+ *  对内置文案做项目级覆盖（浅合并）：ColorPicker 预设区文案按 2026-12-16 用户裁决
+ *  改为「常用颜色 / Common colors」。 */
 const ARCO_LOCALES = {
-  'zh-CN': zhCN,
-  'en-US': enUS,
+  'zh-CN': { ...zhCN, colorPicker: { ...zhCN.colorPicker, preset: '常用颜色' } },
+  'en-US': { ...enUS, colorPicker: { ...enUS.colorPicker, preset: 'Common colors' } },
 } as const;
 
 interface ApplyOptions {

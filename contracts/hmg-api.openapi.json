@@ -818,6 +818,31 @@
             "description": "Version not visible in this tenant"
           }
         }
+      },
+      "delete": {
+        "operationId": "deleteUnusedTemplateDraft",
+        "summary": "删除无引用、无使用、无历史版本的草稿",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "已删除"
+          },
+          "404": {
+            "description": "当前租户不可见"
+          },
+          "409": {
+            "description": "已审批、存在引用、使用或版本历史，禁止删除"
+          }
+        }
       }
     },
     "/api/v1/template-versions/{id}/publish": {
@@ -1006,6 +1031,64 @@
           }
         }
       }
+    },
+    "/api/v1/template-versions/{id}/availability": {
+      "post": {
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateVersion"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Business conflict"
+          },
+          "503": {
+            "description": "Platform not connected"
+          },
+          "404": {
+            "description": "Version not visible in this tenant"
+          }
+        },
+        "operationId": "setTemplateVersionAvailability",
+        "summary": "启用或停用已审批填写模版版本",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "enabled"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1152,6 +1235,11 @@
           "time": {
             "type": "string",
             "format": "date-time"
+          },
+          "round": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "事件所属轮次，历史缺省为第 1 轮。"
           }
         },
         "required": []
@@ -1245,6 +1333,16 @@
           },
           "templateSnapshot": {
             "$ref": "#/components/schemas/TemplateSchema"
+          },
+          "approvalRound": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1,
+            "description": "当前审批轮次。返工递增，回调标识包含轮次。"
+          },
+          "reworkRequired": {
+            "type": "boolean",
+            "description": "分项重新提交前须开启全部子项的新一轮执行审批。"
           }
         },
         "required": []
@@ -1411,6 +1509,13 @@
             "items": {
               "$ref": "#/components/schemas/Field"
             }
+          },
+          "referenceVersions": {
+            "type": "object",
+            "description": "按来源任务类型绑定已审批的不可变模版版本 ID；匹配同主任务、同法规（车型配置除外）的唯一已完成来源。引用类型遵循 VEHICLE → TECHNICAL → TESTING → REPORT → CERTIFICATE 的有向无环关系。",
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         }
       },
@@ -1430,6 +1535,11 @@
           },
           "schema": {
             "$ref": "#/components/schemas/TemplateSchema"
+          },
+          "disabled": {
+            "type": "boolean",
+            "default": false,
+            "description": "停用后禁止新增绑定，既有任务继续使用冻结快照。"
           }
         }
       },

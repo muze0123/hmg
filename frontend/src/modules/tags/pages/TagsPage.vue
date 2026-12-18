@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Message, type TableColumnData } from '@arco-design/web-vue';
 import {
@@ -21,27 +21,38 @@ import { MOCK_CURRENT_USER } from '../../projects/data/projects';
  */
 const { t, locale } = useI18n();
 
-/* ---------------------------------------------- 标签颜色：唯一枚举源
-   色值只在 src/design/tokens.project.json 定义（亮/暗各一套），页面只引用语义变量。 */
-import { COLOR_CODES, TAG_OWNER_OPTIONS, tagOwnerName, saveTagRecord, deleteTagRecord, type ColorCode, type Tag, tagRecords as rows } from '../data/tags';
-const DEFAULT_COLOR: ColorCode = 'blue';
+/* ---------------------------------------------- 标签颜色：调色板任意取色（2026-12-16 用户裁决）
+   数据层存 6 位 HEX；chip 文字/淡底由 tagChipColors() 从所选色运行时派生（见 data/tagColor.ts）。
+   「最近使用颜色」持久化：保存成功后所选色置顶沉淀（≤8 色），未记录时回退旧 6 色（见 data/tagColorHistory.ts）。 */
+import { normalizeTagColor, DEFAULT_TAG_COLOR, saveTagRecord, deleteTagRecord, type Tag, tagRecords as rows } from '../data/tags';
+import { tagChipColors } from '../data/tagColor';
+import { loadTagColorHistory, pushTagColorHistory } from '../data/tagColorHistory';
+/* 调色板预设常用色（2026-12-16 用户裁决，参考截图）：面板内「系统预设颜色」区。 */
+const TAG_PRESET_COLORS = [
+  '#1E3DF5', '#4C7DF5', '#0DB9C6', '#22B2B5',
+  '#22A83C', '#7BE188', '#F7BA1E', '#F85B1A',
+  '#EC1240', '#F76965', '#F5319D', '#6D22E6',
+  '#722ED1', '#3491FA', '#00B42A', '#FF7D00',
+];
+/* 历史色受控数组：打开抽屉时刷新、保存成功时更新。 */
+const tagHistoryColors = ref<string[]>(loadTagColorHistory());
 function personOptions(key: FieldKey) {
   const values = [...new Set(rows.value.map(row => row[key]).filter((value): value is string => Boolean(value)))];
-  return values.map(value => ({ value, label: key === 'owner' ? tagOwnerName(value) : value }));
+  return values.map(value => ({ value, label: value }));
 }
 
 /* ---------------------------------------------- 业务字段全集：筛选、表格、列设置共用 */
-const FIELD_KEYS = ['name', 'owner', 'description', 'creator', 'date', 'updater', 'updatedAt'] as const;
+const FIELD_KEYS = ['name', 'description', 'creator', 'date', 'updater', 'updatedAt'] as const;
 type FieldKey = (typeof FIELD_KEYS)[number];
-const SELECT_KEYS: readonly FieldKey[] = ['owner', 'creator', 'updater'];
+const SELECT_KEYS: readonly FieldKey[] = ['creator', 'updater'];
 const DATE_KEYS: readonly FieldKey[] = ['date', 'updatedAt'];
 function fieldLabel(key: FieldKey): string { return t(`tags.${key}`); }
 
 const page = ref(1);
-const pageSize = ref(10);
+const pageSize = ref(20) /* 2026-12-16 用户裁决：默认 20 条/页 */;
 
 /* ---------------------------------------------- 筛选条件（Filter strip packing）
-   负责人紧随标签名称；更新人和更新时间默认隐藏；首项「标签名称」锁定可见，隐藏字段同时清掉草稿与已应用条件。 */
+   2026-12-16 用户裁决：移除「负责人」字段；更新人和更新时间默认隐藏；首项「标签名称」锁定可见，隐藏字段同时清掉草稿与已应用条件。 */
 const defaultFilterSettings = FIELD_KEYS.map((key, index) => ({ key, visible: index < 5, disabled: index === 0 }));
 const filterSettings = ref(defaultFilterSettings.map(setting => ({ ...setting })));
 const filterSettingsOpen = ref(false);
@@ -70,8 +81,8 @@ function onFilterSettingsChanged(next: ColumnSettingsItem[]) {
 const hasApplied = computed(() => FIELD_KEYS.some(key => Boolean(applied.value[key])));
 
 /* ---------------------------------------------- 列设置（List settings popover）
-   负责人紧随标签名称，首列「标签名称」锁定可见；操作列固定末列、不进弹层。 */
-const COLUMN_WIDTHS: Record<FieldKey, number> = { name: 200, owner: 160, description: 360, creator: 140, date: 180, updater: 140, updatedAt: 200 };
+   首列「标签名称」锁定可见；操作列固定末列、不进弹层。 */
+const COLUMN_WIDTHS: Record<FieldKey, number> = { name: 200, description: 360, creator: 140, date: 180, updater: 140, updatedAt: 200 };
 const ACTION_WIDTH = 170;
 const defaultColumnSettings = FIELD_KEYS.map((key, index) => ({ key, visible: index < 5, disabled: index === 0 }));
 const columnSettings = ref(defaultColumnSettings.map(setting => ({ ...setting })));
@@ -95,8 +106,8 @@ const sortField = ref<FieldKey | ''>('');
 const sortDirection = ref<SortDirection>('');
 const collator = computed(() => new Intl.Collator(locale.value, { numeric: true, sensitivity: 'base' }));
 function compareRows(a: Tag, b: Tag, key: FieldKey, direction: 'ascend' | 'descend'): number {
-  const x = key === 'owner' ? tagOwnerName(a.owner) : String(a[key] ?? '');
-  const y = key === 'owner' ? tagOwnerName(b.owner) : String(b[key] ?? '');
+  const x = String(a[key] ?? '');
+  const y = String(b[key] ?? '');
   if (!x && y) return 1;
   if (x && !y) return -1;
   const result = collator.value.compare(x, y);
@@ -142,7 +153,14 @@ const resultRows = computed<Tag[]>(() => {
   return [...list].sort((a, b) => compareRows(a, b, key, direction));
 });
 const pagedRows = computed(() => resultRows.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value));
-function cellText(row: Tag, key: string): string { return key === 'owner' ? tagOwnerName(row.owner) : String(row[key as keyof Tag] ?? '') || '—'; }
+function cellText(row: Tag, key: string): string { return String(row[key as keyof Tag] ?? '') || '—'; }
+/* 列表 chip：文字/淡底从所选 HEX 运行时派生（tagChipColors），随主题切换。 */
+function chipStyle(color: string) {
+  const { fg, bg } = tagChipColors(normalizeTagColor(color) ?? DEFAULT_TAG_COLOR);
+  return { color: fg, background: bg };
+}
+/* 调色板历史色：旧 6 色板作为初始历史（用户任选色在使用中自动沉淀）。 */
+/* 历史色由 loadTagColorHistory() 提供（未记录回退旧 6 色），保存后经 pushTagColorHistory 更新。 */
 
 /* ---------------------------------------------- 新建 / 编辑抽屉（DESIGN.md · Drawer）
    业务抽屉：500px / 56px 白色头部 / Fill-1 灰画布 + 白色内容卡 / 固定底部操作栏 / 向右线性滑出。
@@ -152,15 +170,14 @@ type DrawerMode = 'create' | 'edit';
 const drawerOpen = ref(false);
 const drawerMode = ref<DrawerMode>('create');
 const drawerTitle = computed(() => drawerMode.value === 'create' ? t('tags.new') : t('tags.edit'));
-const form = reactive<Tag>({ id: '', name: '', owner: '', description: '', color: DEFAULT_COLOR, creator: '', date: '' });
+const form = reactive<Tag>({ id: '', name: '', description: '', color: DEFAULT_TAG_COLOR, creator: '', date: '' });
 const error = ref('');
-const ownerError = ref('');
 const saving = ref(false);
 const nameInput = ref<{ focus?: () => void }>();
 /* 脏表单快照只覆盖可编辑字段：打开抽屉时记录，未真正改动过就不触发放弃确认。 */
 const formSnapshot = ref('');
 const discardOpen = ref(false);
-function formState() { return JSON.stringify({ name: form.name, owner: form.owner, description: form.description, color: form.color }); }
+function formState() { return JSON.stringify({ name: form.name, description: form.description, color: form.color }); }
 const isDirty = computed(() => formState() !== formSnapshot.value);
 /** Arco Drawer 在 X / Escape / 遮罩 / 默认取消按钮之前调用；返回 false 阻止关闭。 */
 function beforeCancel(): boolean {
@@ -181,12 +198,13 @@ function focusField(instance: { focus?: () => void } | undefined, id: string) {
     : el?.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
   target?.focus();
 }
-function focusOwnerInput() { focusField(undefined, 'tag-owner-input'); }
 function openDrawer(mode: DrawerMode, row?: Tag) {
   drawerMode.value = mode;
-  Object.assign(form, row ?? { id: '', name: '', owner: '', description: '', color: DEFAULT_COLOR, creator: '', date: '' });
+  Object.assign(form, row ?? { id: '', name: '', description: '', color: DEFAULT_TAG_COLOR, creator: '', date: '' });
+  if (row) form.color = normalizeTagColor(row.color) ?? DEFAULT_TAG_COLOR;
+  /* 打开抽屉时刷新历史色（保存沉淀发生在上个会话时也能取到最新列表）。 */
+  tagHistoryColors.value = loadTagColorHistory();
   error.value = '';
-  ownerError.value = '';
   formSnapshot.value = formState();
   discardOpen.value = false;
   drawerOpen.value = true;
@@ -196,11 +214,10 @@ function save() {
   const name = form.name.trim();
   error.value = !name ? 'tags.required'
     : rows.value.some(row => row.id !== form.id && row.name === name) ? 'tags.duplicate' : '';
-  ownerError.value = !form.owner ? 'tags.ownerRequired' : !TAG_OWNER_OPTIONS.some(owner => owner.accountId === form.owner) ? 'tags.ownerUnavailable' : '';
   if (error.value) { focusField(nameInput.value, 'tag-name-input'); return; }
-  if (ownerError.value) { nextTick(focusOwnerInput); return; }
   const record: Tag = {
     ...form,
+    color: normalizeTagColor(form.color) ?? DEFAULT_TAG_COLOR,
     updater: MOCK_CURRENT_USER.name,
     updatedAt: new Date().toLocaleString('sv-SE'),
     name,
@@ -211,6 +228,8 @@ function save() {
   saving.value = true;
   try {
     saveTagRecord(record);
+    /* 保存成功后把所选色沉淀到「最近使用颜色」（去重置顶、≤8 色、持久化）。 */
+    tagHistoryColors.value = pushTagColorHistory(record.color);
     drawerOpen.value = false;
     page.value = 1;
     Message.success(t('tags.saved'));
@@ -361,7 +380,11 @@ function confirmDelete() {
         @sorter-change="handleSort"
       >
         <template #field="{ record, column }">
-          <span v-if="column.dataIndex === 'name'" class="tag-name-chip" :class="`tag-color--${record.color}`">{{ (record as Tag).name }}</span>
+          <span
+            v-if="column.dataIndex === 'name'"
+            class="tag-name-chip"
+            :style="chipStyle((record as Tag).color)"
+          >{{ (record as Tag).name }}</span>
           <span v-else>{{ cellText(record as Tag, String(column.dataIndex)) }}</span>
         </template>
         <template #actions="{ record }">
@@ -407,29 +430,22 @@ function confirmDelete() {
                 allow-clear
               />
             </a-form-item>
-            <a-form-item required :validate-status="ownerError ? 'error' : undefined" :help="ownerError ? t(ownerError) : ''">
-              <template #label><AppFieldLabel as="label" for="tag-owner-input" :text="t('tags.owner')" /></template>
-              <a-select id="tag-owner-input" v-model="form.owner" :disabled="saving" allow-search allow-clear :aria-label="t('tags.owner')" :placeholder="t('tags.ownerPlaceholder')" @change="ownerError = ''">
-                <a-option v-for="owner in TAG_OWNER_OPTIONS" :key="owner.accountId" :value="owner.accountId">{{ owner.name }}</a-option>
-                <a-option v-if="form.owner && !TAG_OWNER_OPTIONS.some(owner => owner.accountId === form.owner)" :value="form.owner" disabled>{{ tagOwnerName(form.owner) }} · {{ t('tags.ownerUnavailableLabel') }}</a-option>
-              </a-select>
-            </a-form-item>
-            <a-form-item>
-              <template #label><AppFieldLabel :text="t('tags.color')" /></template>
-              <div class="tag-color-picker" role="group" :aria-label="t('tags.color')">
-                <button
-                  v-for="code in COLOR_CODES"
-                  :key="code"
-                  type="button"
-                  class="tag-color-swatch"
-                  :class="[`tag-color--${code}`, { 'is-selected': form.color === code }]"
-                  :aria-pressed="form.color === code"
-                  :aria-label="t(`tags.colors.${code}`)"
-                  :title="t(`tags.colors.${code}`)"
-                  @click="form.color = code"
-                />
-              </div>
-            </a-form-item>
+          <a-form-item required>
+            <template #label><AppFieldLabel :text="t('tags.color')" /></template>
+            <a-color-picker
+              v-model="form.color"
+              format="hex"
+              :disabled="saving"
+              :disabled-alpha="true"
+              :show-text="true"
+              :show-history="true"
+              :history-colors="tagHistoryColors"
+              :show-preset="true"
+              :preset-colors="TAG_PRESET_COLORS"
+              :trigger-props="{ contentClass: 'tags-picker-panel' }"
+              :aria-label="t('tags.color')"
+            />
+          </a-form-item>
             <a-form-item>
               <template #label><AppFieldLabel :text="t('tags.description')" /></template>
               <a-textarea
@@ -528,29 +544,22 @@ function confirmDelete() {
 :global(.tags-drawer .arco-input-focus),
 :global(.tags-drawer .arco-textarea-focus),
 :global(.tags-drawer .arco-select-view-focus) { border-color: var(--app-accent); }
+/* 调色板弹层：常用颜色区排到最近使用颜色上方（2026-12-16 用户裁决）。
+   Arco 面板固定按 history → preset 渲染，这里用 order 重排（弹层 teleport 到 body，
+   依赖 triggerProps.contentClass 挂的 tags-picker-panel 类名命中）。 */
+:global(.tags-picker-panel .arco-color-picker-panel-colors) { display: flex; flex-direction: column; }
+:global(.tags-picker-panel .arco-color-picker-colors-section:first-child) { order: 2; }
+:global(.tags-picker-panel .arco-color-picker-colors-section:last-child) { order: 1; }
 /* 内容白卡：16px 内边距 / 2px 圆角；底部操作栏右对齐 */
 .tag-drawer-group { padding: 16px; border-radius: 2px; background: var(--app-surface); }
 .tag-drawer-group :deep(.arco-form-item:last-child) { margin-bottom: 0; }
 .tag-drawer-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .tag-form-layout { width: 100%; min-width: 0; }
-/* 标签颜色：色值来自 tokens.project.json 的亮/暗两套语义变量；颜色永远与文字标签同时出现 */
-.tag-color--blue { --tag-fill: var(--app-tag-color-blue); --tag-fg: var(--app-tag-color-blue-fg); --tag-bg: var(--app-tag-color-blue-bg); }
-.tag-color--green { --tag-fill: var(--app-tag-color-green); --tag-fg: var(--app-tag-color-green-fg); --tag-bg: var(--app-tag-color-green-bg); }
-.tag-color--orange { --tag-fill: var(--app-tag-color-orange); --tag-fg: var(--app-tag-color-orange-fg); --tag-bg: var(--app-tag-color-orange-bg); }
-.tag-color--red { --tag-fill: var(--app-tag-color-red); --tag-fg: var(--app-tag-color-red-fg); --tag-bg: var(--app-tag-color-red-bg); }
-.tag-color--purple { --tag-fill: var(--app-tag-color-purple); --tag-fg: var(--app-tag-color-purple-fg); --tag-bg: var(--app-tag-color-purple-bg); }
-.tag-color--teal { --tag-fill: var(--app-tag-color-teal); --tag-fg: var(--app-tag-color-teal-fg); --tag-bg: var(--app-tag-color-teal-bg); }
-/* 标签名称 chip：文字取所选色的可读阶、背景取该色的淡阶（2026-11-13 参考稿裁决） */
+/* 标签名称 chip：文字/淡底由 chipStyle() 从所选 HEX 运行时派生（2026-12-16 调色板裁决），
+   覆盖旧 6 色码 token 体系；颜色永远与文字同时出现，不作为唯一线索 */
 .tag-name-chip {
   display: inline-flex; align-items: center; padding: 4px 8px; border-radius: 2px;
-  color: var(--tag-fg); background: var(--tag-bg);
   font-size: 14px; font-weight: 400; line-height: 22px;
 }
-.tag-color-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
-.tag-color-swatch { width: 40px; height: 40px; padding: 0; border: 0; border-radius: 6px; background: var(--tag-fill); cursor: pointer; }
-.tag-color-swatch.is-selected {
-  box-shadow: 0 0 0 2px var(--app-surface), 0 0 0 4px var(--app-tag-selected-ring), 0 0 0 7px var(--app-tag-selected-halo);
-}
-.tag-color-swatch:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 8px; }
-@media (prefers-reduced-motion: reduce) { .row-action, .tag-color-swatch { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .row-action { transition: none; } }
 </style>

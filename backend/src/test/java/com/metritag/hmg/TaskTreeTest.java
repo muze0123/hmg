@@ -81,6 +81,26 @@ class TaskTreeTest {
   assertThat(tree.root.state).isEqualTo(State.VOIDED);
   assertThat(tree.history).extracting(History::action).containsExactly("SUBMIT_DRAFT", "WITHDRAW", "SUBMIT_DRAFT", "VOID");
  }
+ @Test void childWithdrawalReturnsToActiveReworkWhileMainWithdrawalGatesDescendants() {
+  TaskTree tree = tree();
+  Node section = node(Level.SECTION);
+  Node child = node(Level.SUBTASK);
+  section.children.add(child); tree.root.children.add(section);
+  tree.submit(child, "executor");
+  assertThat(child.state).isEqualTo(State.REVIEWING);
+  tree.withdraw(child, "executor");
+  assertThat(child.state).isEqualTo(State.ACTIVE);
+  assertThat(section.state).isEqualTo(State.ACTIVE);
+  // The child can be resubmitted after rework.
+  tree.submit(child, "executor");
+  assertThat(child.state).isEqualTo(State.REVIEWING);
+  // A section-level withdrawal also returns to ACTIVE, not WITHDRAWN.
+  tree.review(child, "reviewer", true, "");
+  assertThat(section.state).isEqualTo(State.REVIEWING);
+  tree.withdraw(section, "executor");
+  assertThat(section.state).isEqualTo(State.ACTIVE);
+  assertThat(tree.descendantsPaused).isFalse();
+ }
  @Test void frontendCodesAndAggregateRuleMatchTheFrontEnd() {
   assertThat(frontendCode(State.SUBMITTING)).isEqualTo("submitting");
   assertThat(frontendCode(State.WITHDRAWN)).isEqualTo("withdrawn");
@@ -102,7 +122,7 @@ class TaskTreeTest {
   tree.withdraw(tree.root, "executor");
   assertThat(tree.root.state).isEqualTo(State.WITHDRAWN);
   assertThat(tree.isPaused(section)).isTrue(); assertThat(tree.isPaused(filling)).isTrue();
-  assertThat(tree.isPaused(completed)).isFalse(); assertThat(tree.isPaused(voided)).isFalse();
+  assertThat(tree.isPaused(completed)).isTrue(); assertThat(tree.isPaused(voided)).isTrue();
   assertThat(filling.state).isEqualTo(State.ACTIVE); assertThat(reviewing.state).isEqualTo(State.REVIEWING);
   assertThatThrownBy(() -> tree.submit(filling, "executor")).isInstanceOf(BusinessException.class);
   assertThatThrownBy(() -> tree.review(reviewing, "reviewer", true, "")).isInstanceOf(BusinessException.class);

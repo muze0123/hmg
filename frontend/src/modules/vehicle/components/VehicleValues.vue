@@ -8,10 +8,11 @@ import RichValue from './RichValue.vue';
 import ParameterTableValue from './ParameterTableValue.vue';
 import { richHasContent } from '../../task-execution/utils/richText';
 import { partCatalogSeed, partLabel } from '../../task-execution/data/parts';
-import { tagRecords, tagOwnerName } from '../../tags/data/tags';
+import { tagRecords, tagOwnerName, DEFAULT_TAG_COLOR, normalizeTagColor } from '../../tags/data/tags';
+import { tagChipColors } from '../../tags/data/tagColor';
 import { assignmentIsMine, collaborationReady } from '../data/collaboration';
 import type { Entry, Vehicle, FillingAssignment } from '../data/vehicle';
-const props = withDefaults(defineProps<{ readonly: boolean; manager: boolean; actor: string; actorId?: string; fillingMode?: boolean; showParts?: boolean; tableLabel?: string; positiveEntryId?: string; positiveMessage?: string }>(), { showParts: false, actorId: '' });
+const props = withDefaults(defineProps<{ readonly: boolean; manager: boolean; actor: string; actorId?: string; fillingMode?: boolean; showParts?: boolean; alwaysShowParts?: boolean; tableLabel?: string; lockedEntryIds?: readonly string[]; positiveEntryId?: string; positiveMessage?: string }>(), { showParts: false, actorId: '' });
 const task = defineModel<Vehicle>({ required: true });
 const emit = defineEmits<{ change: []; save: [done: (success: boolean) => void, review: boolean] }>();
 const { t, locale } = useI18n();
@@ -57,11 +58,13 @@ function groupFor(entry: Entry) { return groups.value.find(group => group.tag ==
 function entryId(entry: Entry) { return entry.id || entry.name; }
 function key(entry: Entry, row: number) { return `${entryId(entry)}-${task.value.rowIds?.[row]}`; }
 function label(group?: FillingAssignment) { return group?.label || t('vehicleCollab.unclassified'); }
-function tagColor(tag: string) { const color = tagRecords.value.find(item => item.id === tag)?.color || 'blue'; return {'--matrix-tag-fg':`var(--app-tag-color-${color}-fg)`,'--matrix-tag-bg':`var(--app-tag-color-${color}-bg)`}; }
+function tagColor(tag: string) { const color = normalizeTagColor(tagRecords.value.find(item => item.id === tag)?.color) ?? DEFAULT_TAG_COLOR; const { fg, bg } = tagChipColors(color); return {'--matrix-tag-fg': fg,'--matrix-tag-bg': bg}; }
 function entryNumber(entry: Entry) { return entry.number || task.value.templateSnapshot?.entries.find(field => field.id === entry.id)?.number || '—'; }
 function entryNote(entry: Entry) { return entry.note || task.value.templateSnapshot?.entries.find(field => field.id === entry.id)?.note || ''; }
-function entryEditable(entry: Entry) { return !props.readonly && !submitting.value && isMine(groupFor(entry)) && groupFor(entry)?.status !== 'submitted' && entry.format !== 'ordered' && !entry.referenceTaskId; }
-function partEditable(entry: Entry) { return !props.readonly && !submitting.value && isMine(groupFor(entry)) && groupFor(entry)?.status !== 'submitted'; }
+function entryEditable(entry: Entry) { return !props.readonly && !submitting.value && isMine(groupFor(entry)) && groupFor(entry)?.status !== 'submitted' && entry.format !== 'ordered' && !entry.referenceTaskId && !props.lockedEntryIds?.includes(entry.id || ''); }
+function partEditable(entry: Entry) { return !props.readonly && !submitting.value && isMine(groupFor(entry)) && groupFor(entry)?.status !== 'submitted' && entry.partsCertificate === 'yes'; }
+/** 仅当任务配置项中确有「零部件证书=是」的字段时才展示零部件列；报告模版不含该属性，恒不展示。 */
+const showPartColumn = computed(() => props.showParts && (props.alwaysShowParts || task.value.entries.some(entry => entry.partsCertificate === 'yes')));
 function changed() { emit('change'); }
 function setValue(entry: Entry, row: number, value: string) {
   if (!entryEditable(entry) || entry.values[row] === value) return;
@@ -167,12 +170,12 @@ defineExpose({ validate, submitMine, ready, overlayDirty, hasMineFields, mineSub
     <a-alert v-if="notice" type="info">{{ notice }}</a-alert>
     <div id="configuration-fields" role="tabpanel" class="configuration-fields">
     <div v-if="visibleEntries.length" class="table-scroll" tabindex="0" :aria-label="tableLabel || t('vehicle.items')">
-      <table class="parameter-table" :class="{'has-parts':showParts}">
-        <colgroup><col class="no-column"><col class="item-column"><col v-if="showParts" class="part-column"><col></colgroup>
+      <table class="parameter-table" :class="{'has-parts':showPartColumn}">
+        <colgroup><col class="no-column"><col class="item-column"><col v-if="showPartColumn" class="part-column"><col></colgroup>
         <thead><tr>
           <th scope="col" class="col-no">{{ t('vehicleFill.no') }}</th>
           <th scope="col" class="col-item">{{ t('vehicleFill.item') }}</th>
-          <th v-if="showParts" scope="col" class="col-part">{{ t('executionWorkspace.part') }}</th>
+          <th v-if="showPartColumn" scope="col" class="col-part">{{ t('executionWorkspace.part') }}</th>
           <th scope="col" class="col-value">
             <div class="parameter-nav-scroll" tabindex="0" :aria-label="t('configurationMatrix.parameters')">
               <div class="parameter-nav" role="tablist" :aria-label="t('configurationMatrix.parameters')">
@@ -196,9 +199,12 @@ defineExpose({ validate, submitMine, ready, overlayDirty, hasMineFields, mineSub
           <tr v-for="entry in visibleEntries" :key="entryId(entry)">
             <td class="col-no">{{ entryNumber(entry) }}</td>
             <td class="col-item"><div class="item-heading"><span>{{ entry.name }}</span><span class="matrix-tag" :style="tagColor(entry.tag)">{{ label(groupFor(entry)) }}</span><a-tooltip v-if="entryNote(entry)" :content="entryNote(entry)"><a-button type="text" class="item-help" :aria-label="`${entry.name} ${t('configurationMatrix.instructions')}`"><IconInfoCircle /></a-button></a-tooltip></div></td>
-            <td v-if="showParts" class="col-part" :data-invalid="errors.includes(`part-${entryId(entry)}`)">
-              <a-select :model-value="entry.partId" :disabled="!partEditable(entry)" allow-search allow-clear :aria-label="`${t('executionWorkspace.part')} ${entry.name}`" :placeholder="t('executionWorkspace.selectPart')" @update:model-value="value=>setPart(entry,value?String(value):'')"><a-option v-for="part in partCatalogSeed" :key="part.id" :value="part.id">{{ partLabel(part.id) }}</a-option><a-option v-if="entry.partId && !partCatalogSeed.some(part=>part.id===entry.partId)" :value="entry.partId" disabled>{{ entry.partId }}</a-option></a-select>
-              <p v-if="errors.includes(`part-${entryId(entry)}`)" role="alert" class="field-error">{{ t('executionWorkspace.partRequired') }}</p>
+            <td v-if="showPartColumn" class="col-part" :data-invalid="errors.includes(`part-${entryId(entry)}`)">
+              <template v-if="entry.partsCertificate === 'yes'">
+                <a-select :model-value="entry.partId" :disabled="!partEditable(entry)" allow-search allow-clear :aria-label="`${t('executionWorkspace.part')} ${entry.name}`" :placeholder="t('executionWorkspace.selectPart')" @update:model-value="value=>setPart(entry,value?String(value):'')"><a-option v-for="part in partCatalogSeed" :key="part.id" :value="part.id">{{ partLabel(part.id) }}</a-option><a-option v-if="entry.partId && !partCatalogSeed.some(part=>part.id===entry.partId)" :value="entry.partId" disabled>{{ entry.partId }}</a-option></a-select>
+                <p v-if="errors.includes(`part-${entryId(entry)}`)" role="alert" class="field-error">{{ t('executionWorkspace.partRequired') }}</p>
+              </template>
+              <span v-else class="part-not-required">—</span>
             </td>
             <td class="col-value" :data-invalid="errors.includes(key(entry,activeIndex))">
               <div class="value-control" :class="{'is-readonly':!entryEditable(entry),'is-invalid':errors.includes(key(entry,activeIndex))}">
@@ -258,5 +264,5 @@ defineExpose({ validate, submitMine, ready, overlayDirty, hasMineFields, mineSub
 .value-control :deep(.arco-input[disabled]) { color:var(--color-text-1); -webkit-text-fill-color:var(--color-text-1); opacity:1; }
 .value-control :deep(.arco-input[disabled]::placeholder) { color:var(--color-text-3); -webkit-text-fill-color:var(--color-text-3); }
 .value-control.is-invalid { outline:1px solid var(--app-color-danger); outline-offset:2px; }.field-error { margin:var(--mt-ds-space-2) 0 0; color:var(--app-color-danger); }
-.sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.sr-only { position:absolute; left:0; top:0; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 </style>

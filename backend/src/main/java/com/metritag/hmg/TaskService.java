@@ -118,7 +118,6 @@ public class TaskService {
    child.kind = config.kind(); child.regulationId = config.regulationId(); child.templateVersionId = config.templateVersionId();
    child.executor = config.executor(); child.reviewers = new ArrayList<>(config.reviewers());
    child.state = child.level == Level.SECTION ? State.PENDING : State.ACTIVE;
-   if (child.level == Level.SUBTASK || child.kind == Kind.VEHICLE) child.templateSnapshot=templates.bind(child.templateVersionId,child.kind,child.regulationId,actor);
    // Reuse only exactly matching bindings. Changed assignments/templates create new work;
    // approved values and workflow instances must not leak into a new configuration.
    Node retained = node.children.stream().filter(old -> sameVehicle && old.kind == child.kind
@@ -126,6 +125,7 @@ public class TaskService {
     && java.util.Objects.equals(old.templateVersionId, child.templateVersionId)
     && java.util.Objects.equals(old.executor, child.executor) && old.reviewers.equals(child.reviewers))
     .findFirst().orElse(null);
+   if (retained == null && (child.level == Level.SUBTASK || child.kind == Kind.VEHICLE)) child.templateSnapshot=templates.bind(child.templateVersionId,child.kind,child.regulationId,actor);
    children.add(retained != null ? retained : child);
   }
   node.children = children; node.state = State.ACTIVE;
@@ -141,7 +141,8 @@ public class TaskService {
   switch (action) {
    case "save" -> {
     require(node.level == Level.SUBTASK && node.executor.equals(actor.user()), "Only the subtask executor may fill values");
-    require(node.state == State.ACTIVE || node.state == State.REJECTED, "Approved or submitted content is locked");
+    require(node.state == State.ACTIVE || node.state == State.REJECTED || node.state == State.SUBMITTING || node.state == State.WITHDRAWN, "Approved or submitted content is locked");
+    tree.requireDependencies(node);
     require(input.values() != null, "Values are required");
     require(node.templateSnapshot != null,"Task template snapshot is missing");
     validator.validate(node.templateSnapshot,input.values(),false); node.valuesJson = encode(input.values());

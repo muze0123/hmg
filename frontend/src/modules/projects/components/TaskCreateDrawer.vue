@@ -125,13 +125,14 @@ async function confirmSave() {
         }))
       : undefined;
     if (mode.value === 'edit' && props.editSource) {
+      // 显式传入可清空字段：编辑时清空描述 / 截止时间 / 附件必须落库（原实现仅在非空时写入，无法清空）。
       updateProject(props.editSource.id, {
         name: form.taskName.trim(),
-        ...(form.taskDescription.trim() ? { description: form.taskDescription.trim() } : {}),
+        description: form.taskDescription.trim(),
         priority: form.priority,
-        ...(form.deadline ? { deadline: form.deadline } : {}),
+        deadline: form.deadline,
         orchestrationId: form.orchestrationId,
-        ...(attachments ? { attachments } : {}),
+        attachments: attachments ?? [],
       });
       Message.success(t('projects.taskCreate.updated'));
     } else {

@@ -1,8 +1,24 @@
 import { ref } from 'vue';
 import { MOCK_CURRENT_USER } from '../../projects/data/projects';
-export const COLOR_CODES = ['blue', 'green', 'orange', 'red', 'purple', 'teal'] as const;
-export type ColorCode = (typeof COLOR_CODES)[number];
-/** Local account options until a tenant-scoped personnel-directory API is supplied. */
+import { FALLBACK_TAG_COLORS } from './tagColorHistory';
+
+/* 2026-12-16 用户裁决：标签颜色改为调色板任意取色，数据层存 6 位 HEX（如 #1E3DF5）。
+ * 旧 6 色码 → HEX 的迁移映射仅用于读取历史 localStorage 记录与存量 mock，不再约束新值。
+ * 旧 6 色 HEX 集中定义在 tagColorHistory.ts 的 FALLBACK_TAG_COLORS（seed 与调色板历史回退共用，单一来源）。 */
+export const LEGACY_COLOR_TO_HEX: Record<string, string> = {
+  blue: '#1E3DF5', green: '#22A83C', orange: '#F85B1A', red: '#EC1240', purple: '#6D22E6', teal: '#22B2B5',
+};
+const HEX_COLOR_RE = /^#[\da-f]{6}$/i;
+/** 归一化为 6 位 HEX（大写）；非法或旧色码回退 null，由调用方决定默认色。 */
+export function normalizeTagColor(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (HEX_COLOR_RE.test(value)) return value.toUpperCase();
+  if (LEGACY_COLOR_TO_HEX[value]) return LEGACY_COLOR_TO_HEX[value].toUpperCase();
+  return null;
+}
+export const DEFAULT_TAG_COLOR = '#1E3DF5';
+/** Local account options until a tenant-scoped personnel-directory API is supplied.
+ * 2026-12-16 用户裁决：标签管理移除「负责人」字段；此清单仅供车辆协作填写指派解析姓名。 */
 export const TAG_OWNER_OPTIONS: readonly { accountId: string; name: string }[] = [
   { accountId: MOCK_CURRENT_USER.accountId, name: MOCK_CURRENT_USER.name },
   { accountId: 'tag-user-lisy', name: '李思远' },
@@ -19,10 +35,9 @@ const STORAGE_KEY = 'hmg-tags-v1';
 export interface Tag {
   id: string;
   name: string;
-  /** Responsible account ID; display names are resolved through the personnel options. */
-  owner: string;
   description: string;
-  color: ColorCode;
+  /** 标签颜色：6 位 HEX（2026-12-16 起由调色板自由选取，兼容旧 6 色码记录）。 */
+  color: string;
   creator: string;
   date: string;
   updater?: string;
@@ -38,9 +53,8 @@ const PEOPLE = ['王建国', '李思远', '张明'];
 export const tagRecords = ref<Tag[]>(TAG_NAMES.map((name, index) => ({
   id: `TAG-${String(index + 1).padStart(4, '0')}`,
   name,
-  owner: TAG_OWNER_OPTIONS[index % 3]!.accountId,
   description: index % 3 === 0 ? `${name}相关的项目与任务标记，用于筛选与归档。` : index % 3 === 1 ? '' : `${name}专用标记`,
-  color: COLOR_CODES[index % COLOR_CODES.length],
+  color: FALLBACK_TAG_COLORS[index % FALLBACK_TAG_COLORS.length],
   creator: PEOPLE[index % PEOPLE.length],
   updater: PEOPLE[(index + 1) % PEOPLE.length],
   updatedAt: `2026-11-${String(index + 1).padStart(2, '0')} 10:00:00`,
@@ -49,17 +63,22 @@ export const tagRecords = ref<Tag[]>(TAG_NAMES.map((name, index) => ({
 
 // Responsibility tags shared by vehicle template configuration and task filling.
 tagRecords.value.push(
-  { id: 'TAG-SALES', name: '销售', owner: 'tag-user-zhangs', description: '车型销售参数填写职责', color: 'blue', creator: '王建国', date: '2026-11-17' },
-  { id: 'TAG-PROJECT', name: '项目经理', owner: 'tag-user-lis', description: '车型项目参数填写职责', color: 'teal', creator: '王建国', date: '2026-11-17' },
+  { id: 'TAG-SALES', name: '销售', description: '车型销售参数填写职责', color: '#1E3DF5', creator: '王建国', date: '2026-11-17' },
+  { id: 'TAG-PROJECT', name: '项目经理', description: '车型项目参数填写职责', color: '#22B2B5', creator: '王建国', date: '2026-11-17' },
 );
 
 // Persist tag maintenance only. This does not rewrite assignments on previously issued tasks.
+// 旧 6 色码或非 6 位 HEX 的记录在读取时归一化；与磁盘内容有差异时回写存储，完成一次性迁移。
 try {
   const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
   if (Array.isArray(saved)) {
-    tagRecords.value = saved.filter((row): row is Tag => !!row && typeof row.id === 'string' && typeof row.name === 'string'
+    const migrated = saved.filter((row): row is Tag => !!row && typeof row.id === 'string' && typeof row.name === 'string'
       && typeof row.description === 'string' && typeof row.creator === 'string' && typeof row.date === 'string'
-      && COLOR_CODES.includes(row.color)).map(row => ({ ...row, owner: typeof row.owner === 'string' ? row.owner : '' }));
+      && normalizeTagColor(row.color) !== null).map(row => ({ ...row, color: normalizeTagColor(row.color) ?? DEFAULT_TAG_COLOR }));
+    tagRecords.value = migrated;
+    if (JSON.stringify(migrated) !== JSON.stringify(saved)) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+    }
   }
 } catch { /* Existing authored records remain available when storage cannot be read. */ }
 export function saveTagRecord(record: Tag) {

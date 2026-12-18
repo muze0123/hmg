@@ -1,6 +1,7 @@
-import { taskPaused, requireTaskAvailable } from '../../projects/data/suspension';
+import { executionTransaction, snapshotReferences, pendingDependencies, requireDependencies, requireWritablePrevious, startExecutionRound, invalidateDependents, registerDependencyProvider, type DependencyRecord } from '../../../shared/executionDependencies';
+import { childLocked, requireTaskAvailable } from '../../projects/data/suspension';
 import { reactive } from 'vue';
-import { projects, MOCK_CURRENT_USER, type Project, type TaskHistoryEvent } from '../../projects/data/projects';
+import { projects, MOCK_CURRENT_USER, syncProjectApproval, type Project, type TaskHistoryEvent } from '../../projects/data/projects';
 import { TASK_STATUSES } from '../../../shared/taskLifecycle';
 import { templateRecords, type TemplateRecord } from '../../templates/data/templates';
 import { items } from '../../sections/data/items';
@@ -14,10 +15,27 @@ export interface TechnicalTask extends Vehicle {
   referenceEntryId?: string;
 }
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+/** 审批中演示身份（2026-12-17 终版裁决）：把执行记录的 owner/executor/reviewer/协作分工归一到三种身份组合，
+ *  供列表按「提交人专属撤回 / 审批人专属审批 / 同一人三键」呈现。owner 用展示人名，与 canParticipate 人名称号一致。 */
+export type ReviewIdentity = 'submitter' | 'reviewer' | 'both';
+export function applyReviewIdentity(task: Vehicle & { owner?: string }, identity?: 'submitter' | 'reviewer' | 'both' | 'rotate', entrySlot = 0) {
+  if (!identity) return;
+  // slot='rotate'：同一分项的两条子项分别落「仅提交人」与「仅审批人」，配合另一分项的「同一人」覆盖三态。
+  const resolved: 'submitter' | 'reviewer' | 'both' = identity === 'rotate'
+    ? (entrySlot % 2 === 0 ? 'submitter' : 'reviewer')
+    : identity;
+  const current = MOCK_CURRENT_USER.name; // 王建国
+  // 仅提交人：owner=当前用户、审批人=他人；仅审批人：owner=他人、审批人=当前用户；同一人：两者均为当前用户。
+  const owner = resolved === 'reviewer' ? '张三' : current;
+  const reviewer = resolved === 'submitter' ? '李四' : current;
+  task.owner = owner; task.executor = owner;
+  task.reviewer = reviewer;
+  for (const group of task.assignments || []) group.owner = owner;
+}
 const storageKey = 'hmg-technical-execution-v1';
 const clock = () => new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium'}).format(new Date());
 function buildTask(id: string, parent: Project, template: TemplateRecord, status: TechnicalTask['status'], regulation: string, owner: string, reviewer: string): TechnicalTask {
-  const snapshot = clone(template);
+  const snapshot = snapshotReferences(template, templateRecords.value);
   const task: TechnicalTask = {
     id, project: parent.id, projectId: parent.id, name: parent.name, regulation, priority: parent.priority,
     status, createdAt: '2026-11-06 09:00:00', start: '2026-11-06', end: parent.deadline, actual: '',
@@ -33,42 +51,14 @@ function buildTask(id: string, parent: Project, template: TemplateRecord, status
 }
 const templates = templateRecords.value.filter(template => template.type === 'technical' && template.status === 'completed');
 // Authored local fixtures retain existing TECH IDs and reference values used by tests/certificate modules.
-export const technicalTasks = reactive<TechnicalTask[]>(Array.from({length:19}, (_, index) => {
-  const parent = projects.value[index === 18 ? 3 : index % 18]!;
-  const status = index === 18 ? 'active' : STATUS_CODES[index % STATUS_CODES.length]!;
-  const owner = [0,1,3,5,6,13,18].includes(index) ? MOCK_CURRENT_USER.name : '张三';
-  const task = buildTask(`TECH-${String(index+1).padStart(4,'0')}`,parent,templates[index % templates.length]!,status,`EU-2024-${String(index+1).padStart(3,'0')}`,owner,index === 11 ? MOCK_CURRENT_USER.name : '李四');
-  task.ready = index !== 0;
-  const submitted = ['reviewing','completed','rejected','withdrawn'].includes(status);
-  for (const entry of task.entries) {
-    if (!submitted && status !== 'active' && status !== 'submitting') continue;
-    if (entry.format === 'number') entry.values = ['1800'];
-    if (entry.format === 'text') entry.values = [parent.model || 'M1'];
-    if (entry.format === 'table') entry.values = ['长\t4850\n宽\t1900\n高\t1680'];
-    if (entry.format === 'rich') entry.values = [submitted ? '技术参数已按产品参数表核对。' : ''];
-  }
-  task.value = task.entries.find(entry => entry.id === task.referenceEntryId)?.values[0] || '';
-  if (task.assignments) for (const group of task.assignments) {
-    group.owner = group.tag === 'TAG-SALES' && status === 'active' ? '李四' : owner;
-    if (status === 'active' && group.tag === 'TAG-SALES') group.status = 'submitted';
-  }
-  const history: TaskHistoryEvent[] = [{id:`${task.id}-create`,action:'create',actor:parent.owner,time:task.createdAt,taskCodes:['technical'],sourceId:task.id,taskName:task.name}];
-  if (status !== 'pending') history.push({id:`${task.id}-draft`,action:'draft',actor:owner,time:'2026-11-07 09:00:00',taskCodes:['technical'],sourceId:task.id,taskName:task.name});
-  if(submitted) {task.executedAt='2026-11-08 09:00:00';history.push({id:`${task.id}-review`,action:'review',actor:owner,time:task.executedAt,taskCodes:['technical'],sourceId:task.id,taskName:task.name,nextActor:task.reviewer});}
-  if(status === 'completed' || status === 'rejected') {
-    task.reviewedAt='2026-11-09 09:00:00'; task.actual=status === 'completed' ? '2026-11-09' : '';
-    task.opinion=status === 'completed' ? '技术资料核对通过' : '请补充技术参数依据';
-    task.reviews=[{actor:task.reviewer,opinion:task.opinion,result:status,time:task.reviewedAt}];
-    history.push({id:`${task.id}-decision`,action:status === 'completed'?'approve':'reject',actor:task.reviewer,time:task.reviewedAt,taskCodes:['technical'],sourceId:task.id,taskName:task.name,comment:task.opinion});
-  }
-  if(status === 'withdrawn' || status === 'voided') history.push({id:`${task.id}-end`,action:status === 'withdrawn'?'withdraw':'void',actor:owner,time:'2026-11-09 09:00:00',taskCodes:['technical'],sourceId:task.id,taskName:task.name});
-  task.sourceProject!.history = [...(task.sourceProject!.history || []),...history];
-  return task;
-}));
+// Execution fixtures are generated only from committed parent section/template links.
+export const technicalTasks = reactive<TechnicalTask[]>([]);
 try {
   const stored: unknown = JSON.parse(localStorage.getItem(storageKey) || 'null');
   if(Array.isArray(stored)) for(const record of stored) {
-    if(!record?.id || record.templateSnapshot?.type !== 'technical' || !Array.isArray(record.entries) || !record.sourceProject) continue;
+    const linkedSection = items.find(section => section.id === record?.sectionItemId);
+    const linkedEntry = linkedSection?.entries?.find(entry => entry.id === record?.sectionEntryId && entry.law === record?.regulation && entry.template === record?.template);
+    if(!linkedEntry || !record?.id || record.templateSnapshot?.type !== 'technical' || !Array.isArray(record.entries) || !record.sourceProject) continue;
     ensureCollaboration(record);
     const index=technicalTasks.findIndex(task=>task.id===record.id);
     if(index<0)technicalTasks.push(record);else technicalTasks[index]=record;
@@ -79,10 +69,20 @@ try {
     }
   }
 } catch { /* Local fixtures remain available when persistence cannot be read. */ }
-export function technicalVehicleReady(task: Pick<TechnicalTask, 'project' | 'ready'>) {
+export function technicalVehicleReady(task: Pick<TechnicalTask, 'project' | 'ready'> & Partial<TechnicalTask>) {
+  if (pendingDependencies(task as TechnicalTask).length) return false;
   const vehicle=projects.value.find(parent=>parent.id===task.project)?.subTasks.find(child=>child.code==='vehicle');
   const executed = vehicleRecords.value.find(record=>record.projectId===task.project);
   return executed ? executed.status==='completed' : vehicle ? vehicle.status==='completed' : task.ready;
+}
+/**
+ * 车型配置分项是否已完成（严格口径）：存在车型配置执行记录时以记录状态为准，否则看项目车型配置分项状态；
+ * 项目尚未生成车型配置分项时视为未完成。用于新建证书的可选项目收紧（2026-12-17 裁决）。
+ */
+export function vehicleConfigurationCompleted(projectId: string) {
+  const vehicle=projects.value.find(parent=>parent.id===projectId)?.subTasks.find(child=>child.code==='vehicle');
+  const executed=vehicleRecords.value.find(record=>record.projectId===projectId);
+  return executed ? executed.status==='completed' : vehicle?.status==='completed';
 }
 function writeTask(task: TechnicalTask) {
   const next=technicalTasks.some(row=>row.id===task.id)?technicalTasks.map(row=>row.id===task.id?task:row):[...technicalTasks,task];
@@ -91,38 +91,80 @@ function writeTask(task: TechnicalTask) {
   if(index<0)technicalTasks.push(task);else technicalTasks[index]=task;
 }
 export function syncTechnicalSections() {
-  for(const section of items.filter(section=>section.type==='technical' && section.executionSubmitted)) for(const entry of section.entries || []) {
+  for(const section of items.filter(section=>section.type==='technical' && (section.executionSubmitted || section.demoTaskStatus))) for(const entry of section.entries || []) {
     if(technicalTasks.some(task=>task.sectionItemId===section.id && task.sectionEntryId===entry.id))continue;
     const template=templateRecords.value.find(template=>template.id===entry.template && template.type==='technical' && template.status==='completed');
     const parent=projects.value.find(parent=>parent.id===section.project);
     if(!template?.entries.length || !parent)continue;
     const child=parent.subTasks.find(child=>child.code==='technical');
     const task=buildTask(`${section.id}-${entry.id}-technical`,parent,template,entry.approval==='completed'?'completed':entry.approval==='rejected'?'rejected':'active',entry.law,child?.executor || MOCK_CURRENT_USER.name,child?.reviewer || '李四');
-    task.sectionItemId=section.id;task.sectionEntryId=entry.id;task.end=section.end;
+    task.sectionItemId=section.id;task.sectionEntryId=entry.id;
+    for (const group of task.assignments || []) group.owner = section.tagOwners?.[group.tag] || group.owner;task.end=section.end;
     task.createdAt=section.executedAt || parent.updatedAt;task.start=task.createdAt.slice(0,10);
     task.sourceProject!.history=[...(task.sourceProject!.history || []),{id:crypto.randomUUID(),action:'create',actor:parent.updater,time:task.createdAt,taskCodes:['technical'],sourceId:task.id,taskName:task.name}];
-    if(entry.approval==='completed' || entry.approval==='rejected') {
+    // 分项已驳回（2026-12-17 收尾修复）：分项层的驳回结论同步到技术资料执行记录——
+    // 不得再以条目默认完成的种子生成「已完成」行；统一落已驳回并重开协作分工，供编辑返工。
+    const sectionRejected = section.status === 'rejected';
+    if(entry.approval==='completed' || entry.approval==='rejected' || sectionRejected) {
+      const result = sectionRejected || entry.approval==='rejected' ? 'rejected' : 'completed';
+      task.status=result;
       // These authored section fixtures already contain a recorded entry decision.
       task.executedAt=task.createdAt; task.reviewedAt=section.reviewedAt || '2026-11-10 09:00:00';
-      task.actual=entry.approval==='completed'?task.reviewedAt.slice(0,10):'';
-      task.opinion=entry.approval==='completed'?'技术资料核对通过':'请补充技术参数依据';
+      task.actual=result==='completed'?task.reviewedAt.slice(0,10):'';
+      task.opinion=result==='completed'?'技术资料核对通过':'请补充技术参数依据';
       for(const field of task.entries) field.values=[field.format==='number'?'1800':field.format==='table'?(field.columns || []).map(()=> '已核对').join('\t'):parent.model || '已核对'];
       task.value=task.entries.find(field=>field.id===task.referenceEntryId)?.values[0] || '';
       for(const group of task.assignments || []) group.status='submitted';
-      task.reviews=[{actor:task.reviewer,opinion:task.opinion,result:task.status,time:task.reviewedAt}];
-      task.sourceProject!.history!.push({id:crypto.randomUUID(),action:entry.approval==='completed'?'approve':'reject',actor:task.reviewer,time:task.reviewedAt,taskCodes:['technical'],sourceId:task.id,taskName:task.name,comment:task.opinion});
+      task.reviews=[{actor:task.reviewer,opinion:task.opinion,result,time:task.reviewedAt}];
+      if(result==='rejected')reopenCollaboration(task,task.opinion,true);
+      task.sourceProject!.history!.push({id:crypto.randomUUID(),action:result==='completed'?'approve':'reject',actor:task.reviewer,time:task.reviewedAt,taskCodes:['technical'],sourceId:task.id,taskName:task.name,comment:task.opinion});
+    }
+    // 子项在审演示（2026-12-17 用户二次裁决·三级状态机）：childReviewPending 种子生成审批中
+    // 技术资料记录——分项状态保持进行中，审批通过后 syncSection 聚合推进分项。
+    if((section as { childReviewPending?: boolean }).childReviewPending && task.status!=='rejected') {
+      task.status='reviewing';task.executedAt=section.executedAt || task.createdAt;task.reviewedAt='';
+      task.actual='';task.reviews=[];
+      for(const field of task.entries){if(!field.values[0])field.values=[field.format==='number'?'1800':field.format==='table'?(field.columns || []).map(()=> '已核对').join('\t'):parent.model || '已核对'];}
+      task.value=task.entries.find(field=>field.id===task.referenceEntryId)?.values[0] || '';
+      for(const group of task.assignments || [])group.status='submitted';
+      const entrySlot = Number(entry.id.split('-').pop()) - 1 || 0;
+      applyReviewIdentity(task, (section as { reviewIdentity?: 'submitter'|'reviewer'|'both'|'rotate' }).reviewIdentity, entrySlot);
+    }
+    // 状态演示种子（2026-12-17 收尾裁决）：待处理 / 待提交草稿 / 已撤回三类初始状态；
+    // 草稿态仅预填一个标量字段体现「填写中」，其余留空；均无执行与审批时间。
+    const demoStatus = section.demoTaskStatus;
+    if(demoStatus) {
+      task.status=demoStatus;task.executedAt='';task.reviewedAt='';task.actual='';task.opinion='';task.reviews=[];
+      if(demoStatus==='submitting') {
+        const draft=task.entries.find(field=>!['table','rich','ordered'].includes(field.format));
+        if(draft)draft.values=[draft.format==='number'?'1620':(task.model || '草稿')];
+        task.value=task.entries.find(field=>field.id===task.referenceEntryId)?.values[0] || '';
+      }
     }
     try{writeTask(task);}catch{technicalTasks.push(task);}
+    syncTechnicalApproval(task);
   }
 }
 export function saveTechnicalTask(next: TechnicalTask, action: TaskHistoryEvent['action'], comment='') {
+  // 2026-12-17 裁决：来源驳回 / 撤回进入返工时，同事务级联重开下游已通过记录（测试记录 / 报告 / 证书），
+  // 避免下游停留在 completed 而无法按新轮次复核重提。事务保证写入与级联同时成功或整体回滚。
+  if (action !== 'reject' && action !== 'withdraw') return saveTechnicalTaskInternal(next, action, comment);
+  return executionTransaction(() => {
+    const result = saveTechnicalTaskInternal(next, action, comment);
+    invalidateDependents(next);
+    return result;
+  });
+}
+function saveTechnicalTaskInternal(next: TechnicalTask, action: TaskHistoryEvent['action'], comment='') {
+  requireWritablePrevious(technicalTasks.find(row => row.id === next.id), next);
+  requireDependencies(next);
   if(action==='reject' || action==='withdraw')reopenCollaboration(next,action==='reject'?comment:'',action==='reject');
   requireTaskAvailable(next.project, next.status);
   const parent=projects.value.find(parent=>parent.id===next.project);
   const updated=parent?clone(parent):undefined;
   if(updated) {
     const previous=[...(updated.history || [])].reverse().find(event=>event.sourceId===next.id && event.action!=='draft');
-    const event:TaskHistoryEvent={id:crypto.randomUUID(),action:action==='review' && previous?.action==='reject'?'resubmit':action,actor:MOCK_CURRENT_USER.name,time:clock(),taskCodes:['technical'],sourceId:next.id,taskName:next.name,comment:comment.trim() || undefined};
+    const event:TaskHistoryEvent={id:crypto.randomUUID(),round:next.approvalRound || 1,action:action==='review' && previous?.action==='reject'?'resubmit':action,actor:MOCK_CURRENT_USER.name,time:clock(),taskCodes:['technical'],sourceId:next.id,taskName:next.name,comment:comment.trim() || undefined};
     const existing=new Set(updated.history?.map(event=>event.id));
     updated.history=[...(updated.history || []),...(next.sourceProject?.history || []).filter(event=>event.sourceId===next.id && !existing.has(event.id)),event];
     updated.updater=MOCK_CURRENT_USER.name;updated.updatedAt=event.time;next.sourceProject=updated;
@@ -138,15 +180,53 @@ function syncTechnicalApproval(task: TechnicalTask) {
   const entry=section?.entries?.find(entry=>entry.id===task.sectionEntryId);
   if(!section || !entry || !section.executionSubmitted)return;
   entry.approval=task.status==='completed'?'completed':task.status==='rejected'?'rejected':'pending';
-  if(section.status==='completed')return;
+  // 草稿保护（2026-12-17 收尾裁决）：待处理 / 待提交（草稿）/ 已撤回尚未进入执行或审批环节，不回写分项状态，
+  // 避免待处理分项因存在未提交草稿被改写为进行中。
+  if(['pending','submitting','withdrawn'].includes(task.status))return;
+  // 分项自身已有明确业务结果时保留，避免审批通过的子项回写覆盖分项层结论。
+  if(['completed','rejected','voided','withdrawn'].includes(section.status))return;
+  // 2026-12-17 用户裁决（三级状态机）：子项未全部通过 → 分项进行中；全部通过 → 分项审批中。
   const all=section.entries!.every(entry=>entry.approval==='completed');
   section.status=all?'reviewing':'active';
-  const child=projects.value.find(parent=>parent.id===task.project)?.subTasks.find(child=>child.code==='technical');
-  if(child)child.status=section.status;
+  section.returnedFromReview=!all && task.status==='active' && task.returnedFromReview === true;
+  const parent=projects.value.find(parent=>parent.id===task.project);
+  const child=parent?.subTasks.find(child=>child.code==='technical');
+  if(child){child.status=section.status;child.returnedFromReview=section.returnedFromReview;}
+  if(parent)syncProjectApproval(parent);
 }
 for(const task of technicalTasks)syncTechnicalApproval(task);
+/** 分项返工重新提交（2026-12-17 三轮裁决·全部子项重新审批）：该分项下技术资料子项回到「进行中·返工」，
+ *  保留已填字段与协作分工归属，清空本轮审批意见 / 审批时间 / 实际结束，保留历史审批记录与时间线，分工重新打回待提交。 */
+function resetSectionTechnicalTasksInternal(sectionItemId: string): number {
+  let changed = 0;
+  for (const task of technicalTasks) {
+    if (task.sectionItemId !== sectionItemId) continue;
+    startExecutionRound(task); task.opinion = '';
+    reopenCollaboration(task, '', false);
+    writeTask(task);
+    invalidateDependents(task);
+    changed++;
+  }
+  return changed;
+}
+
 export function withdrawTechnicalTask(id:string, perspective:'submitter'|'approver'='submitter') {
   const task=technicalTasks.find(task=>task.id===id);
   if(!task || task.status!=='reviewing' || perspective!=='submitter')return false;
-  saveTechnicalTask({...clone(task),status:'withdrawn'},'withdraw');return true;
+  saveTechnicalTask({...clone(task),status:'active',returnedFromReview:true},'withdraw');return true;
 }
+
+registerDependencyProvider('technical', {
+  rows: () => technicalTasks,
+  reset: record => {
+    const next = record as TechnicalTask;
+    next.opinion = ''; reopenCollaboration(next, '', false); writeTask(next);
+    const section = items.find(item => item.id === next.sectionItemId);
+    const entry = section?.entries?.find(entry => entry.id === next.sectionEntryId);
+    if (entry) entry.approval = 'pending';
+    if (section && !['voided', 'rejected', 'withdrawn'].includes(section.status)) section.status = 'active';
+    syncTechnicalApproval(next);
+  },
+});
+
+export function resetSectionTechnicalTasks(sectionItemId: string) { return executionTransaction(() => resetSectionTechnicalTasksInternal(sectionItemId)); }

@@ -1,5 +1,6 @@
 import { configurationProgress, submittedFieldCount, sumConfigurationProgress } from '../../../shared/configurationProgress';
 import { items } from '../../sections/data/items';
+import { executionRecords, moduleCode } from '../../task-execution/data/workspace';
 import { technicalTasks } from '../../technical/data/technical';
 import { templateRecords } from '../../templates/data/templates';
 import { vehicleRecords } from '../../vehicle/data/vehicle';
@@ -14,7 +15,8 @@ export function subtaskConfigurationProgress(project: Project, child: SubTask) {
   }
   const sections = items.filter(row => row.project === project.id && (row.type === 'test' ? 'testing' : row.type) === child.code);
   return sumConfigurationProgress(sections.flatMap(section => (section.entries ?? []).map(entry => {
-    const execution = child.code === 'technical' ? technicalTasks.find(row => row.sectionItemId === section.id && row.sectionEntryId === entry.id) : undefined;
+    const records = child.code === 'technical' ? technicalTasks : Object.entries(executionRecords).filter(([module]) => moduleCode(module as keyof typeof executionRecords) === child.code).flatMap(([, rows]) => rows);
+    const execution = records.find(row => row.sectionItemId === section.id && row.sectionEntryId === entry.id);
     const template = execution?.templateSnapshot ?? templateRecords.value.find(row => row.id === entry.template);
     const total = template?.entries.length ?? 0;
     // Configuration submission alone is not field submission. Approved regulation entries are complete.

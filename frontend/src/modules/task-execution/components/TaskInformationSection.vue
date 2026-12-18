@@ -3,6 +3,7 @@ import { ref, useId, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { IconDown, IconUp } from '@arco-design/web-vue/es/icon';
+defineProps<{ title?: string }>();
 const { t } = useI18n();
 const route = useRoute();
 const expanded = ref(false);
@@ -12,7 +13,7 @@ watch(() => route.fullPath, () => { expanded.value = false; });
 <template>
   <section class="task-information" :aria-labelledby="`${id}-heading`">
     <header class="task-information-header" :class="{ 'is-expanded': expanded }">
-      <h2 :id="`${id}-heading`">{{ t('executionWorkspace.info') }}</h2>
+      <h2 :id="`${id}-heading`">{{ title || t('executionWorkspace.info') }}</h2>
       <a-button type="text" class="task-information-toggle" :aria-expanded="expanded" :aria-controls="`${id}-content`" @click="expanded = !expanded"><span>{{ t(expanded ? 'vehicleFill.collapse' : 'vehicleFill.expand') }}</span><IconUp v-if="expanded" aria-hidden="true" /><IconDown v-else aria-hidden="true" /></a-button>
     </header>
     <div v-show="expanded" :id="`${id}-content`" class="task-information-content"><slot /></div>

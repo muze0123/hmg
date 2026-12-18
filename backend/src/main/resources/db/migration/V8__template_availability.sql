@@ -1,0 +1,1 @@
+ALTER TABLE template_version ADD COLUMN disabled BOOLEAN NOT NULL DEFAULT FALSE;

@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { templateDependencies, templateDeletable } from '../data/governance';
+import { snapshotReferences } from '../../../shared/executionDependencies';
 import { useSamePageNavigation } from '../../../shared/composables/samePageNavigation';
 import { computed, reactive, ref, watch, toRaw } from 'vue';
-import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
+import { useRouter, useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { type TableColumnData, type FileItem, Message } from '@arco-design/web-vue';
 import {
@@ -24,18 +26,22 @@ import { makeTemplateExport } from '../data/export';
 import { makeTemplateImportTemplate, parseTemplateImportFile } from '../data/import';
 import {
   TEMPLATE_STATUS_CODES, TEMPLATE_REGION_CODES, TEMPLATE_COUNTRY_CODES, TEMPLATE_REGION_COUNTRY_MAP, TEMPLATE_VEHICLE_TYPE_CODES,
-  templateRecords as records, type TemplateRecord,
+  templateRecords as records, commitTemplateRecords, type TemplateRecord,
 } from '../data/templates';
+
+import { MOCK_CURRENT_USER as TEMPLATE_CURRENT_USER } from '../data/templates';
 
 const { t, te, locale } = useI18n();
 const route = useRoute();
+const router = useRouter();
+const dependencyTarget = ref<TemplateRecord>();
+const dependencyRows = computed(() => dependencyTarget.value ? templateDependencies(dependencyTarget.value) : []);
 const usage = computed(() => route.meta.templateUsage === true);
-const usageDetailId = computed(() => usage.value && typeof route.query.record === 'string' ? route.query.record : '');
+/** 使用记录详情：抽屉形态（2026-12-17 用户裁决），替代原 query 驱动的页内子页面。 */
+const usageDetailId = ref('');
+const usageDrawerOpen = ref(false);
 const usageDetail = computed(() => usageRecords.find(row => row.id === usageDetailId.value));
-
-function usageDetailLocation(id: string) {
-  return { name: 'template-usage', query: { record: id } };
-}
+function openUsageDetail(id: string) { usageDetailId.value = id; usageDrawerOpen.value = true; }
 const taskCenter = useTaskCenterStore();
 const userProfile = useUserProfileStore();
 const currentUser = computed(() => userProfile.profile.displayName || userProfile.profile.account);
@@ -44,11 +50,11 @@ const types = ['vehicle', 'technical', 'testing', 'report', 'certificate'];
 
 /* 共享列表状态：两个视图的筛选结果 computed 与 watch 都在下方，
    这些 ref 必须先完成初始化，否则 setup 期间 watch 求值会落入暂时性死区。 */
-const active = ref('vehicle');
+const active = ref(types.includes(String(route.query.type ?? '')) ? String(route.query.type) : 'vehicle');
 /** 子页面面包屑首级跟随当前类型 tab（2026-11-23 用户裁决），不再固定为「模版管理」。 */
 const tabLabel = computed(() => t(`templates.${active.value}`));
 const current = ref(1);
-const pageSize = ref(10);
+const pageSize = ref(20) /* 2026-12-16 用户裁决：默认 20 条/页 */;
 const selected = ref<TemplateRecord>();
 const editing = ref(false);
 const copying = ref(false);
@@ -57,8 +63,11 @@ const discard = ref(false);
 
 /** 2026-11-16 用户裁决：5 个类型 tab 统一一套列 / 筛选 / 状态机 / 行操作 / 工具栏。 */
 type ViewMode = 'submitter' | 'approver';
-/** 审批中行的可见操作采用默认提交人视角，不按行的提交人字段判定。 */
-const viewMode = ref<ViewMode>('submitter');
+/** 审批中行按身份判定（2026-12-17 终版裁决，退役视角切换）：提交人专属撤回、审批人专属审批、同一人三键同显。
+ *  当前用户口径取模块常量（本地演示态 userProfile 为空，需回退到 MOCK_CURRENT_USER）。 */
+const viewMode = ref<ViewMode>('submitter'); // 保留以免模板其它段落引用；行操作不再依赖它
+const isSubmitter = (row: TemplateRecord) => row.submitter === TEMPLATE_CURRENT_USER;
+const isReviewer = (row: TemplateRecord) => !!row.reviewer && row.reviewer === TEMPLATE_CURRENT_USER;
 
 /* 时间口径：导出任务时间戳精确到秒，导入任务与文件名按客户端日历日期。 */
 function pad2(value: number): string { return String(value).padStart(2, '0'); }
@@ -154,6 +163,10 @@ const usageColumns = computed<TableColumnData[]>(() => [
     dataIndex: key,
     slotName: 'usageField',
     width: USAGE_WIDTHS[key],
+    /* 模版编号等长业务编号会超出列宽：单行省略，避免溢出到相邻列造成重叠（与配置态列一致）；
+       tooltip: true 令截断内容 hover 时以气泡全显（Arco AutoTooltip，仅溢出时出现）。 */
+    ellipsis: true,
+    tooltip: true,
     sortable: {
       sortDirections: ['ascend', 'descend'] as ('ascend' | 'descend')[],
       sortOrder: usageSortField.value === key ? usageSortDirection.value : '',
@@ -263,7 +276,7 @@ function optionText(group: 'regions' | 'countries' | 'vehicleTypes', code: strin
 }
 function configCellText(row: TemplateRecord, key: string): string {
   if (key === 'type') return t(`templates.${row.type}`);
-  if (key === 'status') return t(`templates.${row.status}`);
+  if (key === 'status') return row.disabled ? `${t(`templates.${row.status}`)} · ${t('dependencyGuard.disabled')}` : t(`templates.${row.status}`);
   if (key === 'region') return optionText('regions', row.region);
   if (key === 'country') return optionText('countries', row.country);
   if (key === 'vehicleType') return optionText('vehicleTypes', row.vehicleType);
@@ -532,22 +545,33 @@ async function confirmImport() {
    （提交人：详情 / 撤回 / 复制；审批人：详情 / 审批 / 复制）。
    超过两个动作时按 DESIGN.md · Row action overflow，前两个直显，其余收进 hover 触发的「…」下拉，
    删除项为 danger 语义色。 */
-type RowAction = 'view' | 'edit' | 'copy' | 'delete' | 'withdraw' | 'approve';
+type RowAction = 'view' | 'edit' | 'copy' | 'delete' | 'withdraw' | 'approve' | 'disable' | 'enable' | 'newVersion';
 function configRowActions(row: TemplateRecord): RowAction[] {
   switch (row.status) {
     case 'submitting': return ['view', 'edit', 'copy', 'delete'];
-    // 审批中两种视角都额外支持删除：前 2 个动作直显，复制 / 删除进「…」溢出（删除为 danger）。
-    case 'reviewing': return viewMode.value === 'submitter'
-      ? ['view', 'withdraw', 'copy', 'delete']
-      : ['view', 'approve', 'copy', 'delete'];
-    case 'completed': return ['view', 'copy', 'delete'];
+    // 审批中按身份判定（提交人专属撤回、审批人专属审批、同一人三键）：前 2 个动作直显，其余进「…」溢出。
+    case 'reviewing': {
+      const acts: RowAction[] = ['view'];
+      if (isSubmitter(row)) acts.push('withdraw');
+      if (isReviewer(row)) acts.push('approve');
+      acts.push('copy', 'delete');
+      return acts;
+    }
+    case 'completed': return ['view', 'copy', 'newVersion', row.disabled ? 'enable' : 'disable', 'delete'];
     case 'rejected': return ['view', 'edit', 'copy', 'delete'];
     case 'withdrawn': return ['view', 'edit', 'copy', 'delete'];
     default: return ['view'];
   }
 }
-function directActions(row: TemplateRecord): RowAction[] { return configRowActions(row).slice(0, 2); }
-function overflowActions(row: TemplateRecord): RowAction[] { return configRowActions(row).slice(2); }
+/** 审批中行把全部业务操作（详情/撤回/审批）直显、复制/删除进「更多」，与证书管理同款；其余状态沿用前 2 项直显。 */
+function directActions(row: TemplateRecord): RowAction[] {
+  const acts = configRowActions(row);
+  return row.status === 'reviewing' ? acts.filter(action => action !== 'copy' && action !== 'delete') : acts.slice(0, 2);
+}
+function overflowActions(row: TemplateRecord): RowAction[] {
+  const acts = configRowActions(row);
+  return row.status === 'reviewing' ? acts.filter(action => action === 'copy' || action === 'delete') : acts.slice(2);
+}
 function actionLabel(action: RowAction): string { return t(`templates.${action}`); }
 
 const deleteTarget = ref<TemplateRecord>();
@@ -566,6 +590,7 @@ function copyRow(row: TemplateRecord) {
     history: [],
     events: [],
     status: 'submitting',
+    disabled: false,
     createdBy: currentUser.value,
     created: dayText(now),
     updatedBy: currentUser.value,
@@ -578,10 +603,18 @@ function copyRow(row: TemplateRecord) {
   baseline.value = JSON.stringify(copy);
 }
 function runAction(action: RowAction, row: TemplateRecord) {
+  if (action === 'disable' || action === 'enable') {
+    const next = structuredClone(toRaw(row)); next.disabled = action === 'disable';
+    (next.events ||= []).push({ action, actor: currentUser.value, time: clockText(new Date()) });
+    try { commitTemplateRecords(records.value.map(item => item.id === next.id ? next : item)); }
+    catch { Message.error(t('techExecution.failed')); }
+    return;
+  }
+  if (action === 'newVersion') { open(row, true); if (selected.value) { selected.value.version = ''; selected.value.baseVersion = row.version; } return; }
   if (action === 'view') { open(row, false); return; }
   if (action === 'edit') { open(row, true); return; }
   if (action === 'copy') { copyRow(row); return; }
-  if (action === 'delete') { deleteTarget.value = row; return; }
+  if (action === 'delete') { if (!templateDeletable(row)) dependencyTarget.value = row; else deleteTarget.value = row; return; }
   if (action === 'withdraw') { withdrawTarget.value = row; return; }
   approveResult.value = '';
   approveOpinion.value = '';
@@ -595,32 +628,46 @@ function closeWithdraw(open: boolean) { if (!open) withdrawTarget.value = undefi
 function confirmDelete() {
   const target = deleteTarget.value;
   if (!target) return;
-  records.value = records.value.filter(row => row.id !== target.id);
+  if (!templateDeletable(target)) { dependencyTarget.value = target; deleteTarget.value = undefined; return; }
+  const deleted = JSON.parse(localStorage.getItem('hmg-template-deleted-v1') || '[]') as string[];
+  try {
+    localStorage.setItem('hmg-template-deleted-v1', JSON.stringify([...new Set([...deleted, target.id])]));
+    commitTemplateRecords(records.value.filter(row => row.id !== target.id));
+  } catch {
+    try { localStorage.setItem('hmg-template-deleted-v1', JSON.stringify(deleted)); } catch { /* Keep the confirmation open for recovery. */ }
+    Message.error(t('techExecution.failed')); return;
+  }
   deleteTarget.value = undefined;
   Message.success(t('templates.deleted'));
 }
 function confirmWithdraw() {
   const target = withdrawTarget.value;
-  const row = target && records.value.find(item => item.id === target.id);
+  const stored = target && records.value.find(item => item.id === target.id);
+  if (!stored || stored.status !== 'reviewing') { Message.error(t('techExecution.changed')); return; }
+  const row = structuredClone(toRaw(stored));
   if (row) {
     (row.events ||= []).push({ action: 'withdraw', actor: currentUser.value, time: clockText(new Date()) });
     row.status = 'withdrawn';
     row.updatedBy = currentUser.value;
     row.updated = dayText(new Date());
   }
+  try { commitTemplateRecords(records.value.map(item => item.id === row.id ? row : item)); } catch { Message.error(t('techExecution.failed')); return; }
   withdrawTarget.value = undefined;
   Message.success(t('templates.withdrawnMsg'));
 }
 function confirmApprove() {
   if (!approveResult.value || !approveOpinion.value.trim()) { Message.error(t('templates.approveRequired')); return; }
   const target = approveTarget.value;
-  const row = target && records.value.find(item => item.id === target.id);
+  const stored = target && records.value.find(item => item.id === target.id);
+  if (!stored || stored.status !== 'reviewing') { Message.error(t('techExecution.changed')); return; }
+  const row = structuredClone(toRaw(stored));
   if (row) {
     (row.events ||= []).push({ action: approveResult.value === 'pass' ? 'approved' : 'rejected', actor: currentUser.value, time: clockText(new Date()), opinion: approveOpinion.value });
     row.status = approveResult.value === 'pass' ? 'completed' : 'rejected';
     row.updatedBy = currentUser.value;
     row.updated = dayText(new Date());
   }
+  try { commitTemplateRecords(records.value.map(item => item.id === row.id ? row : item)); } catch { Message.error(t('techExecution.failed')); return; }
   approveTarget.value = undefined;
   Message.success(t('templates.approveDone'));
 }
@@ -681,13 +728,20 @@ const vehicleEditor = ref<{ validate: () => Promise<boolean> }>();
 async function save(submit = false) {
   if (submit && vehicleEditor.value && !await vehicleEditor.value.validate()) return;
   const row = selected.value;
-  if (submit && row && (!row.region || !row.country || !row.vehicleType.trim() || row.entries.length === 0 || row.entries.some(e => !e.name.trim() || !e.format || (e.format === 'table' && !e.columns?.length)))) { Message.error(t('templates.required')); return; }
+  if (submit && row && (!row.region || !row.country || !row.vehicleType.trim() || row.entries.length === 0 || row.entries.some(e => !e.name.trim() || !e.format || !e.tag || (e.format === 'table' && !e.columns?.length)))) { Message.error(t('templates.required')); return; }
   if (!row || (submit && (!row.name.trim() || !row.version.trim() || row.entries.some(entry => !entry.name.trim())))) {
     Message.error(t('templates.required'));
     document.querySelector<HTMLInputElement>('[data-template-name] input')?.focus();
     return;
   }
   const previous = records.value.find(item => item.id === row.id);
+  if (previous?.status === 'completed' && previous.version === row.version || previous?.history?.some(version => version.version === row.version)) { Message.error(t('dependencyGuard.immutableVersion')); return; }
+  try {
+    // Re-selecting a source deliberately creates a new binding; unchanged references retain the pinned version.
+    for (const field of ['refVehicle', 'refTechnical', 'refTesting', 'refReport'] as const) if (row.referenceSnapshots?.[field]?.id !== row[field]) delete row.referenceSnapshots?.[field];
+    const pinned = snapshotReferences(row, records.value);
+    row.referenceSnapshots = pinned.referenceSnapshots;
+  } catch { Message.error(t('dependencyGuard.invalidReferences')); return; }
   if (previous && previous.version !== row.version) { const snapshot = structuredClone(toRaw(previous)); delete snapshot.history; row.history = [...(previous.history || []), snapshot]; }
   const now = clockText(new Date());
   (row.events ||= []).push({ action: previous ? (submit ? 'submitted' : 'draft') : 'created', actor: currentUser.value, time: now });
@@ -696,8 +750,12 @@ async function save(submit = false) {
   row.updatedBy = currentUser.value;
   row.status = submit ? 'reviewing' : 'submitting';
   const index = records.value.findIndex(item => item.id === row.id);
-  if (index < 0) records.value.unshift(structuredClone(toRaw(row)));
-  else records.value[index] = structuredClone(toRaw(row));
+  try {
+    const next = records.value.slice();
+    if (index < 0) next.unshift(structuredClone(toRaw(row)));
+    else next[index] = structuredClone(toRaw(row));
+    commitTemplateRecords(next);
+  } catch { Message.error(t('techExecution.failed')); return; }
   selected.value = undefined;
   Message.success(t(submit ? 'templateEditor.submitted' : 'templates.saved'));
 }
@@ -711,8 +769,7 @@ onBeforeRouteUpdate(async () => {
 
 <template>
   <section class="templates-page">
-    <TemplateUsageDetail v-if="usageDetailId" :record="usageDetail" />
-    <template v-else-if="approveTarget">
+    <template v-if="approveTarget">
       <!-- 审批为页内子页面（2026-11-23 用户裁决）：面包屑首级跟随类型 tab，与新增 / 详情 / 编辑 / 复制一致。 -->
       <AppDetailHeader
         :ancestor-back="closeApprove"
@@ -938,7 +995,7 @@ onBeforeRouteUpdate(async () => {
             <template #actions="{ record }">
               <div class="row-actions">
                 <template v-if="usage">
-                  <RouterLink class="usage-link" :to="usageDetailLocation(record.id)">{{ t('templates.view') }}</RouterLink>
+                  <button type="button" class="usage-link" @click="openUsageDetail(record.id)">{{ t('templates.view') }}</button>
                 </template>
                 <template v-else>
                   <a-button
@@ -996,7 +1053,11 @@ onBeforeRouteUpdate(async () => {
       </section>
     </template>
 
-    <ConfirmDialog unsaved :visible="discard" :title="t('templates.leave')" @update:visible="!$event && finishLeave(false)" @confirm="finishLeave(true)" />
+    <a-modal :visible="!!dependencyTarget" :title="t('dependencyGuard.deleteBlocked')" :footer="false" @cancel="dependencyTarget = undefined">
+    <p>{{ t('dependencyGuard.deleteRule') }}</p>
+    <a-list v-if="dependencyRows.length"><a-list-item v-for="item in dependencyRows" :key="item.id"><a-button type="text" @click="item.template ? (open(item.template, false), dependencyTarget = undefined) : item.path && router.push(item.path)">{{ item.id }} · {{ item.name }}</a-button></a-list-item></a-list>
+  </a-modal>
+  <ConfirmDialog unsaved :visible="discard" :title="t('templates.leave')" @update:visible="!$event && finishLeave(false)" @confirm="finishLeave(true)" />
     <ConfirmDialog
       class="templates-export-dialog"
       :visible="usageExportOpen"
@@ -1047,6 +1108,19 @@ onBeforeRouteUpdate(async () => {
     />
 
     <!-- 导入：4 列模版 round-trip，提交后登记到「导入导出–导入数据」 -->
+    <!-- 使用记录详情：只读业务抽屉（掩层点击 / Esc 直接关闭，无底栏） -->
+    <a-drawer
+      :visible="usageDrawerOpen"
+      class="usage-drawer"
+      :title="t('templateUsage.detail')"
+      :width="'min(500px, 100vw)'"
+      :footer="false"
+      unmount-on-close
+      @cancel="usageDrawerOpen = false"
+    >
+      <TemplateUsageDetail :record="usageDetail" />
+    </a-drawer>
+
     <a-drawer :visible="importOpen" :title="t('templateImport.title')" :width="560" :mask-closable="!importing" :esc-to-close="!importing" :closable="!importing" class="template-import-drawer" @cancel="!importing && (importOpen = false)">
       <div class="template-import-block">
         <a-upload draggable :disabled="importing" :auto-upload="false" :limit="1" :file-list="importFiles" :show-file-list="false" accept=".xlsx" @change="onImportFilesChange">
@@ -1095,7 +1169,7 @@ onBeforeRouteUpdate(async () => {
 .list-panel, .editor-panel { min-width: 0; padding: var(--mt-ds-space-4); background: var(--mt-ds-surface); border-radius: var(--mt-ds-control-radius); }
 .table-region { min-width: 0; overflow-x: auto; }
 .row-actions { display: flex; align-items: center; gap: var(--mt-ds-space-3); }
-.usage-link { color: var(--app-color-primary); font-weight: var(--mt-ds-weight-body); }
+.usage-link { padding: 0; border: 0; background: transparent; cursor: pointer; color: var(--app-color-primary); font: inherit; font-weight: var(--mt-ds-weight-body); }
 .usage-link, .usage-link:hover, .usage-link:focus-visible { text-decoration: none; }
 .usage-link:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
 .row-actions :deep(.arco-btn) { padding: 0; color: var(--app-color-primary); font-weight: var(--mt-ds-weight-body); }

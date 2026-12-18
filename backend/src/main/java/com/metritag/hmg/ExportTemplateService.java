@@ -219,8 +219,10 @@ public class ExportTemplateService {
  }
 
  private TaskTree.Node completed(String taskId, String nodeId, Actor actor) {
-  var node = tasks.get(taskId, actor).task().node(nodeId);
+  var tree = tasks.get(taskId, actor).task();
+  var node = tree.node(nodeId);
   if (node == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+  tree.requireAvailable(node);
   TaskTree.require(node.level == TaskTree.Level.SUBTASK && node.state == TaskTree.State.COMPLETED && node.templateSnapshot != null,
    "Only completed subtasks with a bound template can be exported");
   return node;

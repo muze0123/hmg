@@ -1,9 +1,9 @@
 import { ref } from 'vue';
-import { technicalTasks } from '../../technical/data/technical';
+import { syncTechnicalSections, technicalTasks } from '../../technical/data/technical';
+import { MOCK_CURRENT_USER, people } from '../../projects/data/projects';
 import type { CertificateEntry } from '../../certificates/data/certificates';
 
 export const LIBRARY_STATUSES = ['submitting', 'reviewing', 'completed', 'rejected', 'withdrawn'] as const;
-export const libraryPerspective = ref<'submitter' | 'approver'>('submitter');
 export type LibraryStatus = typeof LIBRARY_STATUSES[number];
 export const LIBRARY_EVENT_ACTIONS = ['create', 'draft', 'submit', 'approve', 'reject', 'withdraw', 'import'] as const;
 export interface LibraryEvent {
@@ -14,6 +14,8 @@ export interface LibraryEvent {
   comment?: string;
 }
 export interface LibraryEntry extends CertificateEntry {
+  /** Multiple PDF attachments; legacy file remains readable for existing records. */
+  files?: File[];
   name?: string;
   regulationName?: string;
 }
@@ -23,6 +25,9 @@ export interface LibraryRecord {
   name: string;
   project: string;
   status: LibraryStatus;
+  /** 提交人 / 审批人（人名口径）：审批中行的可撤回、可审批操作按当前用户身份判定（2026-12-17 裁决）。 */
+  submitter: string;
+  reviewer: string;
   entries: LibraryEntry[];
   history: { reviewer: string; approved: boolean; opinion: string; time: string }[];
   events?: LibraryEvent[];
@@ -40,15 +45,21 @@ export function appendLibraryEvent(record: LibraryRecord, action: LibraryEvent['
 }
 
 // Preserve existing approval history when rendering records created before event tracking.
+// 同一审批动作双源（events + history）时按「动作+经办人+时间」去重：confirmApproval 会同时写
+// events（含审批意见）与 history（审批历史数据源），合并时间线时以 events 为准，避免重复事件。
 export function libraryTimeline(record: LibraryRecord): LibraryEvent[] {
-  const approvals = record.history.map((event, index): LibraryEvent => ({
-    id: `approval-${index}`,
-    action: event.approved ? 'approve' : 'reject',
-    actor: event.reviewer,
-    time: event.time,
-    comment: event.opinion,
-  }));
-  return [...(record.events ?? []), ...approvals].sort((a, b) => a.time.localeCompare(b.time));
+  const events = [...(record.events ?? [])];
+  const eventKeys = new Set(events.map(event => `${event.action}::${event.actor}::${event.time}`));
+  const approvals = record.history
+    .filter(history => !eventKeys.has(`${history.approved ? 'approve' : 'reject'}::${history.reviewer}::${history.time}`))
+    .map((event, index): LibraryEvent => ({
+      id: `approval-${index}`,
+      action: event.approved ? 'approve' : 'reject',
+      actor: event.reviewer,
+      time: event.time,
+      comment: event.opinion,
+    }));
+  return [...events, ...approvals].sort((a, b) => a.time.localeCompare(b.time));
 }
 
 // Independent library fixtures; no API or persistence contract has been established.
@@ -65,26 +76,48 @@ function sampleCertificatePdf(): File | null {
     + 'xref\n0 6\ntrailer<</Size 6/Root 1 0 R>>\nstartxref\n9\n%%EOF';
   return new File([pdf], 'CERT-2026-003.pdf', { type: 'application/pdf' });
 }
+// 证书库种子依赖技术资料执行记录（项目/法规/关联链接）；深链或刷新直接进入本页时技术资料种子
+// 尚未由工作台同步，这里显式同步一次（幂等），避免列表与关联法规为空。
+try { syncTechnicalSections(); } catch { /* 种子失败时仍按当前数据渲染空态 */ }
+const personName = (value: string) => value === MOCK_CURRENT_USER.accountId ? MOCK_CURRENT_USER.name : value === 'section-executor' ? people[0]! : value === 'section-reviewer' ? people[1]! : value;
+// 审批中三类身份演示（2026-12-17 用户裁决）：
+// ① 当前用户=提交人（非审批人）→ 详情、撤回；② 非提交人但为审批人 → 详情、审批；
+// ③ 当前用户既是提交人又是审批人 → 详情、撤回、审批。
+type ReviewIdentity = 'submitter' | 'reviewer' | 'both';
+const REVIEW_IDENTITIES: readonly ReviewIdentity[] = ['submitter', 'reviewer', 'both'];
+let reviewIdentityIndex = 0;
+function reviewPeople(): { submitter: string; reviewer: string } {
+  const identity = REVIEW_IDENTITIES[reviewIdentityIndex++ % REVIEW_IDENTITIES.length]!;
+  if (identity === 'submitter') return { submitter: MOCK_CURRENT_USER.name, reviewer: people[1]! };
+  if (identity === 'reviewer') return { submitter: people[0]!, reviewer: MOCK_CURRENT_USER.name };
+  return { submitter: MOCK_CURRENT_USER.name, reviewer: MOCK_CURRENT_USER.name };
+}
 export const libraryRecords = ref<LibraryRecord[]>(technicalTasks.slice(0, 16).map((task, index) => {
   const status = LIBRARY_STATUSES[index % LIBRARY_STATUSES.length]!;
+  const peopleOfRecord = status === 'reviewing'
+    ? reviewPeople()
+    : { submitter: personName(task.owner) || MOCK_CURRENT_USER.name, reviewer: personName(task.reviewer) || people[1]! };
+  const { submitter, reviewer } = peopleOfRecord;
   const events: LibraryEvent[] = [
-    { id: 'created', action: 'create', actor: task.owner, time: task.createdAt },
-    { id: 'draft', action: 'draft', actor: task.owner, time: '2026-11-02 09:00:00' },
+    { id: 'created', action: 'create', actor: submitter, time: task.createdAt },
+    { id: 'draft', action: 'draft', actor: submitter, time: '2026-11-02 09:00:00' },
   ];
   if (status !== 'submitting') {
-    events.push({ id: 'submitted', action: 'submit', actor: task.owner, time: '2026-11-02 10:00:00' });
+    events.push({ id: 'submitted', action: 'submit', actor: submitter, time: '2026-11-02 10:00:00' });
   }
   if (status === 'withdrawn') {
-    events.push({ id: 'withdrawn', action: 'withdraw', actor: task.owner, time: '2026-11-03 09:00:00' });
+    events.push({ id: 'withdrawn', action: 'withdraw', actor: submitter, time: '2026-11-03 09:00:00' });
   }
   const history = status === 'completed' || status === 'rejected'
-    ? [{ reviewer: task.reviewer, approved: status === 'completed', opinion: '', time: '2026-11-03 10:00:00' }]
+    ? [{ reviewer, approved: status === 'completed', opinion: '', time: '2026-11-03 10:00:00' }]
     : [];
   return {
     id: `CL-${String(index + 1).padStart(4, '0')}`,
     name: `CERT-2026-${String(index + 1).padStart(3, '0')}`,
     project: task.project,
     status,
+    submitter,
+    reviewer,
     entries: [{ regulation: task.regulation, regulationName: ['车辆排放标准', '整车安全要求', '车辆电磁兼容要求', '车辆制动性能要求'][index % 4], number: `CERT-2026-${String(index + 1).padStart(3, '0')}`, issuer: '中汽研', agency: 'TÜV', issued: '2026-01-10', expires: '2029-01-09', file: index === 2 ? sampleCertificatePdf() : null }],
     events,
     history,

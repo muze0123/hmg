@@ -1,3 +1,4 @@
+import { registerDependencyProvider } from '../../../shared/executionDependencies';
 import { ref } from 'vue';
 import { type TaskStatus } from '../../../shared/taskLifecycle';
 import type { Project, TaskPriority } from '../../projects/data/projects';
@@ -9,8 +10,9 @@ function normalizePriority(value: unknown): TaskPriority {
 /** Local task storage until the vehicle execution API contract is available. */
 export interface Entry { partId?: string; referenceTaskId?: string; number?: string; partsCertificate?: string; id?: string; note?: string; columns?: string[]; name: string; format: string; tag: string; values: string[] }
 export interface FillingAssignment { tag: string; label: string; owner: string; status: 'pending' | 'filling' | 'submitted' | 'returned'; reason: string; submittedAt?: string }
-export interface Vehicle { assignments?: FillingAssignment[]; rowIds?: string[]; projectId?: string; brand?: string; series?: string; model?: string; templateSnapshot?: TemplateRecord; sourceProject?: Project; createdAt?: string; executedAt?: string; reviewedAt?: string; reviews?: { actor?: string; opinion: string; result: string; time: string }[]; id: string; name: string; status: TaskStatus; priority: TaskPriority; start: string; end: string; actual: string; region: string; country: string; type: string; template: string; reviewer: string; executor: string; version: string; note: string; attachment: string; entries: Entry[] }
-const STORAGE_KEY = 'hmg-vehicle-v3';
+export interface Vehicle { approvalRound?: number; dependencyResets?: string[]; assignments?: FillingAssignment[]; rowIds?: string[]; projectId?: string; brand?: string; series?: string; model?: string; templateSnapshot?: TemplateRecord; sourceProject?: Project; createdAt?: string; executedAt?: string; reviewedAt?: string; reviews?: { round?: number; actor?: string; opinion: string; result: string; time: string }[]; id: string; name: string; status: TaskStatus; priority: TaskPriority; start: string; end: string; actual: string; region: string; country: string; type: string; template: string; reviewer: string; executor: string; version: string; note: string; attachment: string; entries: Entry[]; returnedFromReview?: boolean }
+// Scope-aware fixture generation. Older local snapshots remain stored but cannot overwrite new main scopes.
+const STORAGE_KEY = 'hmg-vehicle-v4';
 export const vehicleRecords = ref<Vehicle[]>([]);
 try {
   // The old independent fixtures are intentionally reset for the linked business dataset.
@@ -28,3 +30,5 @@ export function saveVehicle(record: Vehicle) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   vehicleRecords.value = next;
 }
+
+registerDependencyProvider('vehicle', { rows: () => vehicleRecords.value, reset: saveVehicle });

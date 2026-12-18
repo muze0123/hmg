@@ -43,6 +43,8 @@ const loading = ref(false);
 const failed = ref(false);
 const rendered = ref(false);
 let objectUrl = '';
+/* 生成序号：关闭、换文件或重试都会使旧请求失效，避免异步结果覆盖当前内容。 */
+let requestId = 0;
 
 function revoke() {
   if (objectUrl) URL.revokeObjectURL(objectUrl);
@@ -51,6 +53,8 @@ function revoke() {
 }
 async function generate() {
   const { row, file, project } = props;
+  requestId += 1;
+  const current = requestId;
   if (!props.visible || (!file && !(row && project))) return;
   loading.value = true;
   failed.value = false;
@@ -59,25 +63,27 @@ async function generate() {
   revoke();
   try {
     const blob = file ?? await createArchiveFile(row!, project!);
-    if (!props.visible) return;
+    if (current !== requestId || !props.visible) return;
     if (kind.value === 'text') textContent.value = await blob.text();
+    if (current !== requestId || !props.visible) return;
     objectUrl = URL.createObjectURL(blob);
     src.value = objectUrl;
     loading.value = false;
   } catch {
+    if (current !== requestId) return;
     failed.value = true;
     loading.value = false;
   }
 }
-function close() { emit('update:visible', false); }
+function close() { requestId += 1; emit('update:visible', false); }
 function onRendered() { rendered.value = true; }
 function onError() { failed.value = true; loading.value = false; }
 
-watch(() => [props.visible, props.row, props.file] as const, ([visible]) => {
+watch(() => [props.visible, props.row, props.file, props.project] as const, ([visible]) => {
   if (visible) void generate();
-  else revoke();
+  else { requestId += 1; revoke(); }
 }, { immediate: true });
-onBeforeUnmount(revoke);
+onBeforeUnmount(() => { requestId += 1; revoke(); });
 </script>
 
 <template>
