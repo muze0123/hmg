@@ -177,7 +177,9 @@ public class ExportTemplateService {
   if (action == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "An approval action is required");
   Status status = switch (action) {
    case "withdraw" -> {
-    authorize(actor.user().equals(view.createdBy()));
+    String submitter = view.history().stream().filter(event -> "submit".equals(event.action()))
+      .map(Event::actor).reduce((previous, latest) -> latest).orElse(view.createdBy());
+    authorize(actor.user().equals(submitter));
     yield Status.WITHDRAWN;
    }
    case "approve", "reject" -> {
@@ -186,8 +188,9 @@ public class ExportTemplateService {
    }
    default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown approval action");
   };
-  if (opinion != null && opinion.length() > 500) {
-   throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Review opinion must be at most 500 characters");
+  if (("approve".equals(action) || "reject".equals(action))
+    && (opinion == null || opinion.isBlank() || opinion.codePointCount(0, opinion.length()) > 200)) {
+   throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Review opinion is required and must be at most 200 characters");
   }
   var now = OffsetDateTime.now(ZoneOffset.UTC);
   String history = appendHistory(view, new Event(action, actor.user(), now, opinion));

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sectionActions } from '../data/actions';
 import { sectionRegulations } from '../data/regulations';
 import { childDisplayStatus, childLocked } from '../../projects/data/suspension';
 import { computed, nextTick, reactive, ref, watch } from 'vue';
@@ -19,8 +20,7 @@ import { makeSectionsExport } from '../data/export';
 import { MOCK_CURRENT_USER } from '../../projects/data/projects';
 import SectionExecutionDrawer from '../components/SectionExecutionDrawer.vue';
 import { sectionPeople, withdrawSection } from '../data/execution';
-import { items, PRIORITY_CODES, STATUS_CODES, TYPE_CODES, type Item } from '../data/items';
-import { vehicleRecords } from '../../vehicle/data/vehicle';
+import { items, PRIORITY_CODES, STATUS_CODES, type Item } from '../data/items';
 import { syncConfiguredVehicles } from '../../vehicle/data/execution';
 
 /** Execution configuration is local module state until an API contract is available. */
@@ -37,26 +37,7 @@ function fieldLabel(key: FieldKey): string {
   if (key === 'name') return t('projects.name');
   return t(`sections.${key}`);
 }
-function rowActions(row: Item): string[] {
-  // 主任务撤回闩锁：下级统一显示已撤回，仅保留详情，不渲染任何操作按钮。
-  if (childLocked(row.project, row.status)) return [];
-  // 进行中可编辑（2026-12-16 用户五次裁决）：返工（returnedFromReview）与普通进行中统一开放编辑；
-  // 编辑复用执行抽屉回显已保存的法规/模版/外审配置。
-  if (row.status === 'active') return ['edit'];
-  if (row.status === 'pending') return ['execute'];
-  // 分项层不再有持久 withdrawn（2026-12-16 用户裁决：撤回即返工 active+returnedFromReview）；
-  // 历史数据兜底按返工处理，提供编辑入口。
-  if (['rejected', 'withdrawn'].includes(row.status)) return ['edit'];
-  // 审批中行按身份判定（2026-12-17 终版裁决）：撤回为执行人专属，审批为审批人专属；
-  // 仅执行人→【详情】【撤回】；仅审批人→【详情】【审批】；执行人=审批人=当前用户（同一人）→【详情】【撤回】【审批】三键同显。
-  if (row.status === 'reviewing') {
-    const actions: string[] = [];
-    if (row.executor === MOCK_CURRENT_USER.accountId) actions.push('withdraw');
-    if (row.reviewer === MOCK_CURRENT_USER.accountId) actions.push('review');
-    return actions;
-  }
-  return [];
-}
+const rowActions = sectionActions;
 const withdrawId = ref('');
 function confirmSectionWithdrawal() {
   if (withdrawSection(withdrawId.value)) Message.success(t('taskWithdrawal.childSuccess'));
@@ -68,18 +49,9 @@ const executionOpen = ref(false);
 const executionRecord = computed(() => items.find(row => row.id === executionId.value));
 let executionTrigger: HTMLElement | null = null;
 function openEntry(row: Item, action: string) {
-  if (childLocked(row.project, row.status)) return;
+  if (childLocked(row.project, row.status) || row.status === 'withdrawn') return;
   if (action === 'withdraw') { withdrawId.value = row.id; return; }
   if (action === 'execute' || action === 'edit') {
-    // 车型配置分项无法规/模版/标签执行配置（其配置在车型配置模块），直达车型配置执行页
-    // （2026-12-17 修复：原 saveSectionExecution(row,[]) 返回值被丢弃，点击无任何反馈）。
-    if (row.type === 'vehicle') {
-      const projectId = row.project;
-      const vehicleRecord = vehicleRecords.value.find(record => record.projectId === projectId);
-      if (vehicleRecord) router.push(`/tasks/vehicle/${vehicleRecord.id}/${action}`);
-      else { Message.warning(t('sections.vehicleNotLinked')); }
-      return;
-    }
     executionTrigger = document.activeElement as HTMLElement;
     executionId.value = row.id;
     executionOpen.value = true;
@@ -95,13 +67,13 @@ function matchesRelationship(row: Item, tab: RelationshipTab): boolean {
   const user = MOCK_CURRENT_USER.accountId;
   if (tab === 'pending') {
     if (childLocked(row.project, row.status)) return false;
-    // 待我处理（2026-12-17 用户裁决，与任务管理终版判据对齐，仅含需我动手的行）：
+    // 待我处理（2026-12-21 终版，与任务管理终版判据对齐，仅含需我动手的行）：
     // ① 待处理且我为执行人 → 去【执行】；
-    // ② 已驳回且我为执行人 → 去【编辑】返工（驳回后必须重新提交，属待办）；
-    // ③ 审批中且我为审批人 → 去【审批】。
-    // 进行中（含撤回返工，已提交执行配置）、审批中仅执行人（只能撤回）、历史已撤回及终态不纳入待办——
-    // 原实现把进行中 / 已驳回一并计入，导致已处理（进行中）的行与「已处理的」页签重叠，已纠正。
-    if (row.status === 'pending' || row.status === 'rejected') return row.executor === user;
+    // ② 待提交且我为执行人 → 去【编辑】续填并提交（草稿尚未提交，属待办）；
+    // ③ 已驳回且我为执行人 → 去【编辑】返工（驳回后必须重新提交，属待办）；
+    // ④ 审批中且我为审批人 → 去【审批】。
+    // 进行中（含撤回返工，已提交执行配置）、审批中仅执行人（只能撤回）、历史已撤回及终态不纳入待办。
+    if (row.status === 'pending' || row.status === 'submitting' || row.status === 'rejected') return row.executor === user;
     if (row.status === 'reviewing') return row.reviewer === user;
     return false;
   }
@@ -119,7 +91,7 @@ const ENUM_KEYS: readonly FieldKey[] = ['priority', 'type', 'status'];
 const SELECT_KEYS: readonly FieldKey[] = [...ENUM_KEYS, 'executor', 'reviewer'];
 const DATE_KEYS: readonly FieldKey[] = ['createdAt', 'end', 'actual', 'executedAt', 'reviewedAt'];
 const FILTER_OPTIONS: Partial<Record<FieldKey, readonly string[]>> = {
-  priority: PRIORITY_CODES, type: TYPE_CODES, status: [...STATUS_CODES],
+  priority: PRIORITY_CODES, type: ['vehicle', 'technical', 'test', 'report', 'certificate'], status: [...STATUS_CODES],
 };
 function filterOptions(key: FieldKey): readonly string[] {
   if (key === 'executor' || key === 'reviewer') return [...new Set(items.map(row => row[key]))];
@@ -137,7 +109,7 @@ function filterOptionLabel(key: FieldKey, value: string): string {
    13 个可选查询字段，弹层顺序即筛选行顺序；默认显示 4 个业务主字段，其余按需展开。
    勾选 / 拖拽 / 恢复默认即时生效，隐藏字段同时清掉草稿与已应用条件。 */
 const FILTER_ORDER: readonly FieldKey[] = ['project', 'name', 'priority', 'law', 'type', 'status', 'createdAt', 'end', 'actual', 'executor', 'executedAt', 'reviewer', 'reviewedAt'];
-const DEFAULT_VISIBLE_FILTERS: readonly FieldKey[] = ['project', 'name', 'law', 'status'];
+const DEFAULT_VISIBLE_FILTERS: readonly FieldKey[] = ['project', 'name', 'law', 'type', 'status'];
 const defaultFilterSettings: { key: FieldKey; visible: boolean }[] = FILTER_ORDER.map(key => ({ key, visible: DEFAULT_VISIBLE_FILTERS.includes(key) }));
 const filterSettings = ref(defaultFilterSettings.map(setting => ({ ...setting })));
 const filterSettingsOpen = ref(false);
@@ -222,6 +194,7 @@ const tableColumns = computed<TableColumnData[]>(() => [
     dataIndex: key,
     slotName: 'field',
     width: COLUMN_WIDTHS[key],
+    fixed: key === 'project' ? 'left' : undefined,
     sortable: {
       sortDirections: ['ascend', 'descend'],
       sortOrder: sortField.value === key ? sortDirection.value : '',

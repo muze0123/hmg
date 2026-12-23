@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch, type Component } from 'vue';
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
@@ -142,7 +143,7 @@ function runAction(action: RowAction, row: LibraryRecord) {
 }
 const current = computed(() => rows.value.find(row => row.id === route.params.id));
 const editing = computed(() => route.params.id === 'new' || (route.params.mode === 'edit' && !!current.value && ['submitting', 'rejected', 'withdrawn'].includes(current.value.status)));
-const reviewing = computed(() => route.params.mode === 'review' && current.value?.status === 'reviewing' && isReviewer(current.value));
+const reviewing = computed(() => current.value?.status === 'reviewing' && isReviewer(current.value));
 const errors = ref<string[]>([]);
 const draft = ref<LibraryRecord>(); const snapshot = ref(''); const busy = ref(false);
 const selectedProject = computed(() => projects.value.find(p => p.id === draft.value?.project));
@@ -151,7 +152,7 @@ const selectedProject = computed(() => projects.value.find(p => p.id === draft.v
 const certifiableProjects = computed(() => projects.value
   .filter(p => (p.brand || p.series || p.model) && technicalTasks.some(task => task.project === p.id))
   .sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true })));
-const viewTitle = computed(() => label(reviewing.value ? 'review' : editing.value ? route.params.id === 'new' ? 'new' : 'edit' : 'detailTitle'));
+const viewTitle = computed(() => label(reviewing.value ? 'review' : editing.value ? route.params.id === 'new' ? 'new' : 'editTitle' : 'detailTitle'));
 const timeline = computed(() => draft.value ? libraryTimeline(draft.value) : []);
 const priorityRoles = { urgent: 'danger', high: 'warning', medium: 'info', low: 'neutral' } as const;
 const basicFields = computed(() => {
@@ -192,6 +193,13 @@ watch(() => route.fullPath, () => {
   draft.value = row ? { ...row, entries: row.entries.map(e => ({ ...e, files: [...entryFiles(e)], name: e.name ?? row.name })), history: [...row.history], events: row.events?.map(event => ({ ...event })) } : route.params.id === 'new' ? { id: `CL-${Date.now()}`, name: '', project: '', status: 'submitting', submitter: MOCK_CURRENT_USER.name, reviewer: MOCK_CURRENT_USER.name, entries: [], history: [], events: [] } : undefined;
   errors.value = []; snapshot.value = state();
 }, { immediate: true });
+watch(() => current.value?.status, () => {
+  if (!editing.value && current.value) {
+    const row = current.value;
+    draft.value = { ...row, entries: row.entries.map(entry => ({ ...entry, files: [...entryFiles(entry)] })), history: [...row.history], events: row.events?.map(event => ({ ...event })) };
+    snapshot.value = state();
+  }
+});
 const confirm = ref(false); const confirmTitle = ref(''); const unsaved = ref(false); let pending: () => void = () => {};
 function ask(title: string, callback: () => void, dirty = false) { confirmTitle.value = title; pending = callback; unsaved.value = dirty; confirm.value = true; }
 function guard() { if (state() === snapshot.value) return true; return new Promise<boolean>(resolve => { ask(label('leave'), () => resolve(true), true); const stop = watch(confirm, value => { if (!value) { resolve(false); stop(); } }); }); }
@@ -476,11 +484,24 @@ async function confirmExport() {
       </section>
     </template>
     <template v-else>
-      <AppDetailHeader :ancestor-to="base" :ancestor-label="label('title')" :current-label="viewTitle"><template #actions>
-        <a-space v-if="editing"><a-button class="app-btn-neutral" :disabled="busy" @click="router.push(base)">{{ label('cancel') }}</a-button><a-button class="app-btn-neutral" :loading="busy" @click="save(false)">{{ label('save') }}</a-button><a-button type="primary" :loading="busy" @click="save(true)">{{ label('submit') }}</a-button></a-space>
-        <a-space v-else-if="reviewing"><a-button class="app-btn-neutral" :disabled="busy" @click="router.push(base)">{{ label('cancel') }}</a-button><a-button class="app-btn-neutral" :disabled="busy" @click="openApproval('rejected')">{{ label('reject') }}</a-button><a-button type="primary" :disabled="busy" @click="openApproval('completed')">{{ label('approve') }}</a-button></a-space>
+      <AppDetailHeader :ancestor-to="base" :ancestor-label="label('title')" :current-label="viewTitle"><template v-if="editing || (current && rowActions(current).some(action => action !== 'detail'))" #actions>
+        <a-space>
+          <a-button class="app-btn-neutral" :disabled="busy" @click="router.push(base)">{{ label('cancel') }}</a-button>
+          <template v-if="editing">
+            <a-button class="app-btn-neutral" :loading="busy" @click="save(false)">{{ label('save') }}</a-button>
+            <a-button type="primary" :loading="busy" @click="save(true)">{{ label('submit') }}</a-button>
+          </template>
+          <template v-else-if="current">
+            <a-button v-if="rowActions(current).includes('withdraw')" class="app-btn-neutral" :disabled="busy" @click="runAction('withdraw',current)">{{ label('withdraw') }}</a-button>
+            <a-button v-if="reviewing" class="app-btn-neutral" :disabled="busy" @click="openApproval('rejected')">{{ label('reject') }}</a-button>
+            <a-button v-if="reviewing" type="primary" :disabled="busy" @click="openApproval('completed')">{{ label('approve') }}</a-button>
+            <a-button v-if="rowActions(current).includes('delete')" class="app-btn-neutral" :disabled="busy" @click="runAction('delete',current)">{{ label('delete') }}</a-button>
+            <a-button v-if="rowActions(current).includes('edit')" type="primary" :disabled="busy" @click="router.push(`${base}/${current.id}/edit`)">{{ label('edit') }}</a-button>
+          </template>
+        </a-space>
       </template></AppDetailHeader>
       <template v-if="draft">
+        <RejectionNotice v-if="!editing" :status="draft.status" :reason="[...timeline].reverse().find(event => event.action === 'reject')?.comment" />
         <a-alert v-if="errors.length" type="error" role="alert">{{ errors.join('；') }}</a-alert>
         <section class="detail-block editor" :aria-label="label('base')">
           <header class="block-header">

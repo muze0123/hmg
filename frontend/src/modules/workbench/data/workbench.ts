@@ -8,7 +8,7 @@ import { vehicleRecords } from '../../vehicle/data/vehicle';
 import { commitVehicleTask, syncConfiguredVehicles } from '../../vehicle/data/execution';
 import { assignmentIsMine } from '../../vehicle/data/collaboration';
 import type { FillingAssignment } from '../../vehicle/data/vehicle';
-import { childLocked } from '../../projects/data/suspension';
+import { childDisplayStatus, childLocked } from '../../projects/data/suspension';
 
 /**
  * 模块导入即完成种子同步（幂等，函数内按 sectionItemId/sectionEntryId/projectId 查重）：
@@ -33,9 +33,21 @@ export const WORK_TYPE_KEYS: Record<WorkTaskKind, string> = {
 export interface Metric { code: string; value: number; tone: string }
 const tones: Record<TaskStatus, string> = { pending: 'neutral', submitting: 'neutral', active: 'primary', reviewing: 'primary', completed: 'success', rejected: 'danger', withdrawn: 'neutral', voided: 'danger' };
 const metrics = (statuses: TaskStatus[]): Metric[] => TASK_STATUSES.map(code => ({ code, value: statuses.filter(status => status === code).length, tone: tones[code] }));
-export const projects = computed(() => metrics(mainTasks.value.map(projectStatus)).filter(row => TASK_STATUSES.some(status => status === row.code)));
-export const tasks = computed(() => metrics(sections.map(row => row.status)));
-export const audits: Metric[] = [{code:'pending',value:2,tone:'neutral'},{code:'active',value:3,tone:'primary'},{code:'completed',value:1,tone:'success'},{code:'rejected',value:1,tone:'danger'}];
+/** 任务状态：主任务（任务管理）派生状态。 */
+export const taskMetrics = computed(() => metrics(mainTasks.value.map(projectStatus)).filter(row => TASK_STATUSES.some(status => status === row.code)));
+/** 分项状态：分项记录自身状态。 */
+export const sectionMetrics = computed(() => metrics(sections.map(row => row.status)));
+/** 子任务状态取五类执行记录全量（含已完成），不受待办资格与法规字段过滤影响；主任务关闭时按展示口径派生。 */
+const subtaskStatuses = (): TaskStatus[] => {
+  const statuses: TaskStatus[] = [];
+  for (const record of vehicleRecords.value) statuses.push(childDisplayStatus(record.projectId || '', record.status) as TaskStatus);
+  for (const task of technicalTasks) statuses.push(childDisplayStatus(task.project, task.status) as TaskStatus);
+  for (const module of ['testing', 'reports', 'certificates'] as const) {
+    for (const record of executionRecords[module]) statuses.push(childDisplayStatus(record.project, record.status) as TaskStatus);
+  }
+  return statuses;
+};
+export const subtaskMetrics = computed(() => metrics(subtaskStatuses()));
 export const materials = [{code:'technical',ready:72,pass:70},{code:'test',ready:89,pass:70},{code:'certificate',ready:30,pass:70},{code:'report',ready:12,pass:70}];
 export const groups = [{code:'types',rows:[{code:'technical',value:3,tone:'primary'},{code:'report',value:2,tone:'success'},{code:'testRecord',value:1,tone:'warning'},{code:'certificate',value:1,tone:'danger'}]},{code:'priority',rows:[{code:'normal',value:3,tone:'neutral'},{code:'urgent',value:2,tone:'danger'},{code:'high',value:2,tone:'warning'}]},{code:'regions',rows:[{code:'europe',value:2,tone:'primary'},{code:'asia',value:1,tone:'success'}]}];
 export interface WorkItem { id:string; projectId:string; project:string; name:string; regulation:string; type:WorkTaskKind; status:Status; date:string }
@@ -67,15 +79,15 @@ const executionSubtasks = (): SubtaskRow[] => {
   }
   return rows;
 };
-/** 待办任务范围（2026-12-17 收尾裁决）：可参与执行的行（提交人视角）＋ 审批中且当前用户=审批人的行
- *  （审批人待办），两类身份共存；审批中行由 workRowActions 按身份同时给出撤回/审批。 */
-const mySubtasks = () => executionSubtasks().filter(row => canParticipateRow(row) || (row.status === 'reviewing' && isReviewerRow(row)));
+/** 待办任务范围（2026-12-17 收尾裁决 + 2026-12-21 口径）：可参与执行的行（提交人视角）＋ 审批中且当前用户=审批人的行
+ *  （审批人待办），两类身份共存；审批中行由 workRowActions 按身份同时给出撤回/审批。已撤回下级只读，不进入待办。 */
+const mySubtasks = () => executionSubtasks().filter(row => row.status !== 'withdrawn' && (canParticipateRow(row) || (row.status === 'reviewing' && isReviewerRow(row))));
 /** 待办任务行上下文（页面用于操作与任务类型展示）。 */
 export interface WorkRow extends WorkItem { owner: string; assignments?: FillingAssignment[]; returnedFromReview?: boolean }
 export const workRows = computed<WorkRow[]>(() => mySubtasks().map(row => ({ id: row.id, projectId: row.id, project: row.project, name: row.name, regulation: row.regulation, type: row.kind, status: row.status, date: row.date, owner: row.owner, assignments: row.assignments, returnedFromReview: row.returnedFromReview })));
 
-/** 待办任务操作（2026-12-17 收尾裁决）：与任务执行功能模块行操作同一规则——
- *  pending/active→执行；审批中撤回后的 active→编辑；submitting/rejected/withdrawn→编辑；
+/** 待办任务操作（2026-12-17 收尾裁决 + 2026-12-21 口径）：与任务执行功能模块行操作同一规则——
+ *  pending/active→执行；审批中撤回后的 active→编辑；submitting/rejected→编辑；withdrawn→无操作（仅详情）；
  *  reviewing 按身份共存：可参与执行的给出撤回、当前用户=审批人的给出撤回与审批（同执行列表【撤回】【审批】口径）；
  *  主任务撤回的任务不渲染操作按钮。 */
 export const WORK_ACTION_KEYS = ['execute', 'edit', 'withdraw', 'review'] as const;
@@ -85,7 +97,7 @@ export const workRowActions = computed<{ id: string; kind: WorkTaskKind; actions
   if (childLocked(row.project, row.status)) actions = [];
   else if (row.status === 'active' && row.returnedFromReview) actions = ['edit'];
   else if (row.status === 'pending' || row.status === 'active') actions = ['execute'];
-  else if (row.status === 'submitting' || row.status === 'rejected' || row.status === 'withdrawn') actions = ['edit'];
+  else if (row.status === 'submitting' || row.status === 'rejected') actions = ['edit'];
   else if (row.status === 'reviewing') {
     if (canParticipateRow(row) || isReviewerRow(row)) actions.push('withdraw');
     if (isReviewerRow(row)) actions.push('review');

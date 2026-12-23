@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { executionActions } from '../../../shared/detailActions';
+import { appendReview, currentRejectionReason } from '../../../shared/executionDependencies';
+import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
 import TaskPauseNotice from '../../projects/components/TaskPauseNotice.vue';
 import { childLocked, childDisplayStatus } from '../../projects/data/suspension';
 import { collaborationReady, assignmentIsMine } from '../data/collaboration';
@@ -19,7 +22,7 @@ import AppDetailHeader from '../../../design/components/AppDetailHeader.vue';
 import { statusRole } from '../../../shared/status';
 import ColumnSettingsPopover, { type ColumnSettingsItem } from '../../../shared/components/ColumnSettingsPopover.vue';
 import { useProjectLabels } from '../../projects/labels';
-import { MOCK_CURRENT_USER, PRIORITY_CODES, type TaskPriority } from '../../projects/data/projects';
+import { MOCK_CURRENT_USER, projects, PRIORITY_CODES, type TaskPriority } from '../../projects/data/projects';
 import { useTaskCenterStore } from '../../task-center/stores/taskCenter';
 import ExcelJS from 'exceljs';
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
@@ -32,7 +35,7 @@ const priorityRoles = { urgent: 'danger', high: 'warning', medium: 'info', low: 
 const route = useRoute();
 const router = useRouter();
 syncConfiguredVehicles();
-const records = vehicleRecords;
+const records = computed(() => vehicleRecords.value.filter(record => record.sectionExecutionSubmitted !== false));
 const FIELD_KEYS = ['id', 'name', 'priority', 'status', 'createdAt', 'end', 'actual', 'executor', 'executedAt', 'reviewer', 'reviewedAt'] as const;
 type FieldKey = typeof FIELD_KEYS[number];
 const DATE_KEYS: readonly FieldKey[] = ['createdAt', 'end', 'actual', 'executedAt', 'reviewedAt'];
@@ -58,38 +61,27 @@ function changeColumns(items: ColumnSettingsItem[]) {
 function filterOptions(key: FieldKey): string[] {
   if (key === 'status') return [...TASK_STATUSES];
   if (key === 'priority') return [...PRIORITY_CODES];
-  return [...new Set(records.value.map(row => String(row[key] ?? '')).filter(Boolean))];
+  return [...new Set(records.value.map(row => String((key === 'id' ? row.projectId : row[key]) ?? '')).filter(Boolean))];
 }
 function optionLabel(key: FieldKey, value: string) { return key === 'status' ? t(`taskStatus.${value}`) : key === 'priority' ? projectLabel(value) : value; }
-function cellText(row: Vehicle, key: FieldKey) { if (key === 'status') return t(`taskStatus.${childDisplayStatus(row.projectId || '', row.status)}`); const value = String(row[key] ?? ''); return value ? optionLabel(key, value) : '—'; }
+function cellText(row: Vehicle, key: FieldKey) { if (key === 'status') return t(`taskStatus.${childDisplayStatus(row.projectId || '', row.status)}`); const value = String((key === 'id' ? row.projectId : row[key]) ?? ''); return value ? optionLabel(key, value) : '—'; }
 function applyFilters() { applied.value = { ...filterDraft }; page.value = 1; }
 function resetFilters() { for (const key of FIELD_KEYS) delete filterDraft[key]; applied.value = {}; page.value = 1; }
 const hasApplied = computed(() => Object.values(applied.value).some(Boolean));
 /** 审批中行的操作按身份共存（2026-12-17 用户全局裁决）：当前用户=审批人时【详情】【撤回】【审批】三键同显。 */
 function canParticipate(row: Vehicle): boolean { return row.executor === MOCK_CURRENT_USER.name || !!row.assignments?.some(group => assignmentIsMine(group,MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId)); }
-function rowActions(row: Vehicle): string[] {
-  // 主任务撤回闩锁：下级统一显示已撤回，仅保留详情，不渲染操作链接。
-  if (childLocked(row.projectId || '', row.status)) return [];
-  if (row.status === 'active' && row.returnedFromReview && canParticipate(row)) return ['edit'];
-  if (['pending','active'].includes(row.status) && canParticipate(row)) return ['execute'];
-  if (canParticipate(row) && ['submitting', 'rejected', 'withdrawn'].includes(row.status)) return ['edit'];
-  // 审批中行（2026-12-17 终版裁决）：撤回为执行人专属，审批为审批人专属；
-  // 仅执行人→【详情】【撤回】；仅审批人→【详情】【审批】；执行人=审批人=当前用户→【详情】【撤回】【审批】。详情由模板固定渲染。
-  if (row.status === 'reviewing') {
-    const acts: string[] = [];
-    if (canParticipate(row)) acts.push('withdraw');
-    if (row.reviewer === MOCK_CURRENT_USER.name) acts.push('review');
-    return acts;
-  }
-  return [];
+function rowActions(row: Vehicle) {
+  if (childDisplayStatus(row.projectId || '', row.status) === 'rejected') return ['edit'];
+  return executionActions(childDisplayStatus(row.projectId || '',row.status), { locked: childLocked(row.projectId || '', row.status), participant: canParticipate(row), reviewer: row.reviewer === MOCK_CURRENT_USER.name || row.reviewer === MOCK_CURRENT_USER.accountId, returnedFromReview: row.returnedFromReview });
 }
 const withdrawTarget = ref<Vehicle>();
-function performAction(row: Vehicle, action: string) { if (childLocked(row.projectId || '', row.status)) return; if (action === 'withdraw') withdrawTarget.value = row; else if (action) go(row, action); }
+function performAction(row: Vehicle, action: string) { if (childLocked(row.projectId || '', row.status) && !(action === 'edit' && childDisplayStatus(row.projectId || '', row.status) === 'rejected')) return; if (action === 'withdraw') withdrawTarget.value = row; else if (action) go(row, action); }
 function withdraw() {
   const row = withdrawTarget.value;
   if (!row || !rowActions(row).includes('withdraw')) return;
   try {
     commitVehicleTask({ ...JSON.parse(JSON.stringify(row)), status: 'active', returnedFromReview: true }, 'withdraw');
+    if (draft.value?.id === row.id) { draft.value = JSON.parse(JSON.stringify(current.value)); dirty.value = false; }
     withdrawTarget.value = undefined; Message.success(t('vehicle.withdrawn'));
   } catch { Message.error(t('vehicle.actionFailed')); }
 }
@@ -135,15 +127,18 @@ function closeApproval() {
 }
 
 const isCoordinator = computed(() => draft.value?.executor === MOCK_CURRENT_USER.name);
-const canFill = computed(() => !childLocked(draft.value?.projectId || '', draft.value?.status || '') &&  !!draft.value?.templateSnapshot && (isCoordinator.value || draft.value.assignments?.some(group => assignmentIsMine(group,MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId)))
-  && ['pending', 'submitting', 'active', 'rejected', 'withdrawn'].includes(draft.value.status)
+const canFill = computed(() => draft.value?.sectionExecutionSubmitted !== false && !childLocked(draft.value?.projectId || '', draft.value?.status || '') &&  !!draft.value?.templateSnapshot && (isCoordinator.value || draft.value.assignments?.some(group => assignmentIsMine(group,MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId)))
+  && ['pending', 'submitting', 'active', 'rejected'].includes(draft.value.status)
   && ['execute', 'edit'].includes(String(route.params.mode)));
 const readonly = computed(() => !canFill.value);
-/** 审批详情的操作权限由路由审批模式 + 审批中状态决定，不按行的 reviewer 字段判定（与列表视角切换契约一致）。 */
-const canReview = computed(() => !childLocked(draft.value?.projectId || '', draft.value?.status || '') &&  route.params.mode === 'review' && draft.value?.status === 'reviewing');
-const basicFields = ['id', 'name', 'priority', 'status', 'brand', 'series', 'model', 'end', 'executor', 'reviewer', 'template', 'version', 'region', 'country', 'type'] as const;
+/** 审批操作（2026-12-18 与主任务对齐：不限进入方式）：车型配置记录审批中且当前用户为该记录审批人即渲染，
+ *  经【详情】(view) 与经列表【审批】(mode=review) 进入操作一致；防直达链接越权（reviewer 校验）。 */
+const canReview = computed(() => !childLocked(draft.value?.projectId || '', draft.value?.status || '') &&  draft.value?.status === 'reviewing' && ((current.value || draft.value)?.reviewer === MOCK_CURRENT_USER.name || (current.value || draft.value)?.reviewer === MOCK_CURRENT_USER.accountId));
+const basicFields = ['id', 'name', 'priority', 'status', 'mainStatus', 'brand', 'series', 'model', 'end', 'executor', 'reviewer', 'template', 'version', 'region', 'country', 'type'] as const;
 function basicText(key: typeof basicFields[number]) {
   if (!draft.value) return '—';
+  if (key === 'id') return draft.value.projectId || '—';
+  if (key === 'mainStatus') return t(`taskStatus.${projects.value.find(parent=>parent.id===draft.value?.projectId)?.status || draft.value.sourceProject?.status || draft.value.status}`);
   if (key === 'template') return draft.value.templateSnapshot?.name || draft.value.template || '—';
   if (key === 'priority') return projectLabel(draft.value.priority);
   if (key === 'status') return t(`taskStatus.${childDisplayStatus(draft.value.projectId || '', draft.value.status)}`);
@@ -162,8 +157,8 @@ type SortDirection = '' | 'ascend' | 'descend';
 const sortField = ref<FieldKey | ''>('');
 const sortDirection = ref<SortDirection>('');
 function compareRows(a: Vehicle, b: Vehicle, key: FieldKey, direction: SortDirection): number {
-  const x = String(a[key] ?? '');
-  const y = String(b[key] ?? '');
+  const x = String((key === 'id' ? a.projectId : a[key]) ?? '');
+  const y = String((key === 'id' ? b.projectId : b[key]) ?? '');
   // Missing dates remain last in either direction; enums follow their business order.
   if (!x && y) return 1;
   if (x && !y) return -1;
@@ -185,18 +180,22 @@ type RelationshipTab = typeof relationshipTabs[number];
 const activeRelationship = ref<RelationshipTab>('all');
 function matchesRelationship(row: Vehicle, tab: RelationshipTab): boolean {
   const user = MOCK_CURRENT_USER.name;
-  // 待处理 tab（2026-12-17 终版，「待我办理」口径，与任务管理 / 分项管理同源）：
-  // ① 待处理且我可参与执行 → 去【执行】；② 已驳回且我可参与 → 去【编辑】返工；
-  // ③ 审批中且当前用户=审批人 → 去【审批】。主任务闩锁行不纳入；
-  // 待提交（草稿）、进行中（已提交 / 撤回返工）、历史已撤回及终态均不纳入待办。
+  // 待处理 tab（2026-12-21 终版，「待我办理」口径，与任务管理 / 分项管理同源）：
+  // ① 待处理且我可参与执行 → 去【执行】；② 待提交且我可参与 → 去【编辑】续填并提交；
+  // ③ 已驳回且我可参与 → 去【编辑】返工；④ 审批中且当前用户=审批人 → 去【审批】。
+  // 主任务闩锁行、进行中（已提交 / 撤回返工）、历史已撤回及终态均不纳入待办。
   if (tab === 'pending') {
+    const status = childDisplayStatus(row.projectId || '', row.status);
+    if (status === 'rejected') return true;
+    if (['completed','withdrawn','voided'].includes(status)) return false;
     if (childLocked(row.projectId || '', row.status)) return false;
-    if (row.status === 'pending' || row.status === 'rejected') return canParticipate(row);
+    if (row.status === 'pending' || row.status === 'submitting' || row.status === 'rejected') return canParticipate(row);
     if (row.status === 'reviewing') return row.reviewer === user;
     return false;
   }
-  // 已处理的（2026-12-17 收尾裁决·已办结口径，与任务执行 4 模块共用列表一致）：已完成 / 已驳回 / 已撤回 / 已作废。
-  if (tab === 'handled') return ['completed', 'rejected', 'withdrawn', 'voided'].includes(row.status);
+  // 已处理的（2026-12-21 终版·已办结口径，已驳回归入「待处理的」）：仅已完成 / 已撤回 / 已作废计入；
+  // 已驳回需返工重新提交，尚未办结，不计入。
+  if (tab === 'handled') return ['completed', 'withdrawn', 'voided'].includes(childDisplayStatus(row.projectId || '', row.status));
   if (tab === 'created') return row.executor === user;
   // 我参与的：可参与（执行人 / 协作分工）或审核人
   if (tab === 'participated') return canParticipate(row) || row.reviewer === user;
@@ -209,7 +208,7 @@ const rows = computed(() => {
   const filtered = records.value.filter(row => matchesRelationship(row, activeRelationship.value) && FIELD_KEYS.every(key => {
     const value = applied.value[key];
     if (!value) return true;
-    const cell = String(key === 'status' ? childDisplayStatus(row.projectId || '', row.status) : row[key] ?? '');
+    const cell = String(key === 'status' ? childDisplayStatus(row.projectId || '', row.status) : (key === 'id' ? row.projectId : row[key]) ?? '');
     return DATE_KEYS.includes(key) ? cell.slice(0, 10) === value : SELECT_KEYS.includes(key) ? cell === value : cell.toLowerCase().includes(value.toLowerCase());
   }));
   const key = sortField.value;
@@ -229,7 +228,9 @@ const columns = computed<TableColumnData[]>(() => [
   { title: t('vehicle.action'), dataIndex: 'action', slotName: 'action', width: 170, fixed: 'right' },
 ]);
 const tableWidth = computed(() => visibleColumnsKeys.value.reduce((sum, key) => sum + (key === 'name' ? 220 : 190), 170));
-function go(record: Vehicle, mode: string) { router.push(`/tasks/vehicle/${record.id}/${mode}`); }
+function go(record: Vehicle, mode: string) {
+  router.push(`/tasks/vehicle/${record.id}/${mode}`);
+}
 async function submitCurrent() { if (!canFill.value || saving.value) return; await valuesRef.value?.submitMine(); }
 async function persist(nextStatus?: TaskStatus, submission = false) {
   if (saving.value || !draft.value || (!canFill.value && !canReview.value)) return false;
@@ -247,8 +248,7 @@ async function persist(nextStatus?: TaskStatus, submission = false) {
     if (nextStatus === 'reviewing') { next.returnedFromReview = false; next.executedAt = now; next.reviewedAt = ''; }
     if (nextStatus === 'completed' || nextStatus === 'rejected') {
       next.reviewedAt = now;
-      next.reviews ??= [];
-      next.reviews.push({ round: next.approvalRound || 1, actor: MOCK_CURRENT_USER.name, opinion: opinion.value.trim(), result: nextStatus, time: now });
+      appendReview(next,{ actor: MOCK_CURRENT_USER.name, opinion: opinion.value.trim(), result: nextStatus, time: now });
     }
     if (nextStatus === 'completed') next.actual = now.slice(0, 10);
     commitVehicleTask(next, nextStatus === 'reviewing' ? 'review' : nextStatus === 'completed' ? 'approve' : nextStatus === 'rejected' ? 'reject' : submission ? 'execute' : 'draft', submission ? t('configurationMatrix.submissionComment') : opinion.value.trim());
@@ -316,28 +316,32 @@ function finishLeave(allow: boolean) {
         :ancestor-label="t('vehicle.title')"
         :current-label="route.params.mode === 'execute' ? t('executionWorkspace.execute') : route.params.mode === 'edit' ? t('executionWorkspace.edit') : route.params.mode === 'review' ? t('executionWorkspace.review') : t('executionWorkspace.detail')"
       >
-        <template #actions>
+        <template v-if="!readonly || rowActions(draft).length || draft.status === 'completed' || draft.status === 'withdrawn'" #actions>
           <a-space v-if="!readonly">
             <a-button class="app-btn-neutral" :disabled="saving" @click="router.push('/tasks/vehicle')">{{ t('templates.cancel') }}</a-button>
             <a-button type="outline" class="app-btn-neutral vehicle-draft-button" :loading="saving" :disabled="valuesRef?.imageBusy" @click="persist()">{{ t('vehicle.save') }}</a-button>
             <a-button type="primary" :loading="saving" :disabled="!valuesRef?.hasMineFields || valuesRef?.mineSubmitted || valuesRef?.imageBusy" @click="submitCurrent">{{ t('vehicle.submit') }}</a-button>
           </a-space>
-          <a-space v-else-if="canReview">
+          <a-space v-else-if="rowActions(draft).length || draft.status === 'completed' || draft.status === 'withdrawn'">
             <a-button class="app-btn-neutral" :disabled="saving" @click="router.push('/tasks/vehicle')">{{ t('templates.cancel') }}</a-button>
-            <a-button class="app-btn-neutral" :disabled="saving" @click="review('rejected')">{{ t('vehicle.reject') }}</a-button>
-            <a-button type="primary" :loading="saving" @click="review('completed')">{{ t('vehicle.pass') }}</a-button>
+            <a-button v-if="rowActions(draft).includes('withdraw')" class="app-btn-neutral" :disabled="saving" @click="withdrawTarget=current || draft">{{ t('taskWithdrawal.action') }}</a-button>
+            <a-button v-if="canReview" class="app-btn-neutral" :disabled="saving" @click="review('rejected')">{{ t('vehicle.reject') }}</a-button>
+            <a-button v-if="canReview" type="primary" :loading="saving" @click="review('completed')">{{ t('vehicle.pass') }}</a-button>
+            <a-button v-for="action in rowActions(draft).filter(action=>action==='execute'||action==='edit')" :key="action" type="primary" :disabled="saving" @click="go(draft,action)">{{ t(`sections.${action}`) }}</a-button>
           </a-space>
           <TaskExportDialog v-if="draft.status === 'completed'" :source="localWordExportSource(draft, 'vehicle')" />
         </template>
       </AppDetailHeader><TaskPauseNotice v-if="draft" :project="draft.projectId || ''" :status="draft.status" />
+      <RejectionNotice v-if="draft && childDisplayStatus(draft.projectId || '', draft.status) === 'rejected'"
+        :status="draft.status" :reason="currentRejectionReason(draft)" />
       <TaskInformationSection>
         <dl class="vehicle-facts">
-          <div v-for="key in basicFields" :key="key"><dt><AppFieldLabel context="detail" colon :text="['brand', 'series', 'model'].includes(key) ? t(`projects.${key}`) : t(`vehicle.${key}`)" /></dt><dd><AppStatusTag v-if="key === 'status'" :role="statusRole(childDisplayStatus(draft.projectId || '', draft.status), 'vehicle')" :label="basicText(key)" /><template v-else>{{ basicText(key) }}</template></dd></div>
+          <div v-for="key in basicFields" :key="key"><dt><AppFieldLabel context="detail" colon :text="['brand', 'series', 'model'].includes(key) ? t(`projects.${key}`) : key === 'mainStatus' ? t('executionWorkspace.mainStatus') : t(`vehicle.${key}`)" /></dt><dd><AppStatusTag v-if="key === 'status'" :role="statusRole(childDisplayStatus(draft.projectId || '', draft.status), 'vehicle')" :label="basicText(key)" /><template v-else>{{ basicText(key) }}</template></dd></div>
         </dl>
       </TaskInformationSection>
       <div class="detail-block" role="region" :aria-label="t('vehicle.items')">
         <h2 class="section-heading">{{ t('vehicle.items') }}</h2>
-        <VehicleValues :key="draft.id" ref="valuesRef" v-model="draft" :readonly="readonly || saving" :manager="isCoordinator" :filling-mode="['execute','edit'].includes(String(route.params.mode)) && ['pending','submitting','active','rejected','withdrawn'].includes(draft.status)" :actor="MOCK_CURRENT_USER.name" :actor-id="MOCK_CURRENT_USER.accountId" @change="dirty = true" @save="(done,review) => persist(review ? 'reviewing' : undefined, true).then(done)" />
+        <VehicleValues :key="draft.id" ref="valuesRef" v-model="draft" :readonly="readonly || saving" :manager="isCoordinator" :filling-mode="['execute','edit'].includes(String(route.params.mode)) && ['pending','submitting','active','rejected'].includes(draft.status)" :display-status="childDisplayStatus(draft.projectId || '', draft.status)" :actor="MOCK_CURRENT_USER.name" :actor-id="MOCK_CURRENT_USER.accountId" @change="dirty = true" @save="(done,review) => persist(review ? 'reviewing' : undefined, true).then(done)" />
         <a-alert v-if="!draft.templateSnapshot" type="warning">{{ t('vehicleFill.missingTemplate') }}</a-alert>
       </div>
       <VehicleTimeline v-if="route.params.mode !== 'execute'" :record="current || draft" />

@@ -192,6 +192,7 @@ function textContent(content: DocumentContent, fileName: string): string {
 
 /** 生成与交付物业务类型一致的可读文件，供预览组件与下载任务共用。 */
 export async function createArchiveFile(row: Deliverable, project: ArchiveProject): Promise<Blob> {
+  if (row.content !== undefined) return new Blob([row.content], { type: 'application/json;charset=utf-8' });
   const content = buildDocumentContent(project, row);
   switch (previewKind(row.name)) {
     case 'pdf': return makePdf(content);

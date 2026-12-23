@@ -2,6 +2,8 @@ import { executionTransaction } from '../../../shared/executionDependencies';
 import { childLocked, requireTaskAvailable } from '../../projects/data/suspension';
 import { validRegulationScope } from '../../projects/data/regulationCatalog';
 import { matchingRegulationTemplates } from '../../templates/data/regulationMatching';
+import { vehicleRecords, saveVehicle } from '../../vehicle/data/vehicle';
+import { TAG_OWNER_OPTIONS } from '../../tags/data/tags';
 import { templateRecords } from '../../templates/data/templates';
 import { sectionRegulations } from './regulations';
 import { items, type Item, type SectionEntry } from './items';
@@ -31,16 +33,21 @@ export function sectionPeople(item: Item) {
 }
 function saveSectionExecutionInternal(item: Item, entries: SectionEntry[], submit = true, tagOwners?: Record<string, string>) {
   if (childLocked(item.project, item.status)) return false;
-  // 待处理 / 已驳回 / 历史已撤回 / 进行中（含返工）均可保存与重新提交（2026-12-16 裁决：进行中统一开放
+  // 待处理 / 待提交草稿 / 已驳回 / 进行中（含返工）均可保存与重新提交（2026-12-16 裁决：进行中统一开放
   // 编辑，returnedFromReview 仅数据语义；2026-12-17 二轮修复：原实现仅放行「进行中且返工」，普通进行中
   // 行从【编辑】进入后保存/提交均被拒并误报「分项状态已变化」）。
-  if (!['pending', 'rejected', 'withdrawn', 'active'].includes(item.status)) return false;
+  // 2026-12-21 口径：已撤回仅由主任务撤回产生，下级只读，禁止保存与提交。
+  if (!['pending', 'submitting', 'rejected', 'active'].includes(item.status)) return false;
   const source = projects.value.find(project => project.id === item.project);
   if (item.type !== 'vehicle') {
     if (!source || !validRegulationScope(source.regulationRegion ?? '', source.regulationCountry ?? '', source.regulations ?? [])) return false;
     if (entries.length !== source.regulations!.length || entries.some((entry, index) => entry.law !== source.regulations![index])) return false;
     if (submit && entries.some(entry => item.entries?.find(existing => existing.law === entry.law)?.template !== entry.template && !matchingRegulationTemplates(templateRecords.value, taskCode(item.type), entry.law).some(template => template.id === entry.template))) return false;
   }
+  // Vehicle template selection belongs to main execution; section execution only assigns tag owners.
+  const vehicle = item.type === 'vehicle' ? vehicleRecords.value.find(record => record.projectId === item.project) : undefined;
+  if (item.type === 'vehicle' && (!vehicle || !vehicle.templateSnapshot)) return false;
+  if (vehicle && submit && (!vehicle.assignments?.length || vehicle.assignments.some(group => !TAG_OWNER_OPTIONS.some(owner => owner.accountId === tagOwners?.[group.tag] || owner.name === tagOwners?.[group.tag])))) return false;
   const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
   if (tagOwners) item.tagOwners = { ...tagOwners };
   // 返工重提（2026-12-17 三轮裁决·全部子项重新审批）：已驳回 / 审批中撤回（返工）的行再次提交时，
@@ -65,11 +72,13 @@ function saveSectionExecutionInternal(item: Item, entries: SectionEntry[], submi
       item.status = 'active';
     } else {
       // 非返工提交（首次执行 / 普通进行中编辑）：按子项审批结论推导——全部子项已通过回「审批中」，否则「进行中」。
-      item.status = item.entries.length > 0 && item.entries.every(row => row.approval === 'completed') ? 'reviewing' : 'active';
+      item.status = vehicle ? vehicle.status === 'completed' ? 'reviewing' : 'active' : item.entries.length > 0 && item.entries.every(row => row.approval === 'completed') ? 'reviewing' : 'active';
     }
     item.returnedFromReview = false;
     item.executedAt = time; item.reviewedAt = '';
   }
+  // Only the first configuration draft enters pending submission; existing submitted/rework states remain intact.
+  if (!submit && item.status === 'pending') item.status = 'submitting';
   if (submit && !item.handledBy.includes(MOCK_CURRENT_USER.accountId)) item.handledBy.push(MOCK_CURRENT_USER.accountId);
   const parent = projects.value.find(task => task.id === item.project);
   const child = parent?.subTasks.find(task => task.code === taskCode(item.type));
@@ -81,6 +90,19 @@ function saveSectionExecutionInternal(item: Item, entries: SectionEntry[], submi
     parent.updatedAt = time;
     // 提交后分项状态可能由「进行中」回到「审批中」（子项全通过），主任务聚合需同步复核。
     syncProjectApproval(parent);
+  }
+  if (vehicle) {
+    const next = JSON.parse(JSON.stringify(vehicleRecords.value.find(record => record.id === vehicle.id) ?? vehicle)) as typeof vehicle;
+    for (const group of next.assignments || []) {
+      const owner = tagOwners?.[group.tag] ?? group.owner;
+      if (owner !== group.owner) { group.owner = owner; group.status = 'pending'; group.reason = ''; delete group.submittedAt; }
+    }
+    next.sectionExecutionSubmitted = !!item.executionSubmitted;
+    next.sectionExecutedAt = item.executedAt;
+    next.sectionDraft = !item.executionSubmitted && item.status === 'submitting';
+    if (submit && ['pending', 'submitting'].includes(next.status)) next.status = 'active';
+    if (parent) next.sourceProject = JSON.parse(JSON.stringify(parent));
+    saveVehicle(next);
   }
   return true;
 }
@@ -103,7 +125,7 @@ export function updateSectionEntryApproval(itemId: string, entryId: string, appr
 // 2026-12-17 用户裁决：分项审批闭环——详情页审批模式渲染【取消】【驳回】【通过】，意见必填。
 export function approveSection(itemId: string, opinion = '') {
   const item = items.find(row => row.id === itemId);
-  if (!item || childLocked(item.project, item.status) || item.status !== 'reviewing') return false;
+  if (!item || childLocked(item.project, item.status) || item.status !== 'reviewing' || item.reviewer !== MOCK_CURRENT_USER.accountId) return false;
   const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
   item.status = 'completed';
   item.reviewedAt = time;
@@ -124,7 +146,7 @@ export function approveSection(itemId: string, opinion = '') {
 }
 export function rejectSection(itemId: string, reason = '') {
   const item = items.find(row => row.id === itemId);
-  if (!item || childLocked(item.project, item.status) || item.status !== 'reviewing') return false;
+  if (!item || childLocked(item.project, item.status) || item.status !== 'reviewing' || item.reviewer !== MOCK_CURRENT_USER.accountId) return false;
   const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
   item.status = 'rejected';
   item.reviewedAt = time;

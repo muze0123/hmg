@@ -20,6 +20,7 @@ export interface ExportTemplateDocument {
   revision: string;
   fileName: string | null;
   status: ExportTemplateStatus;
+  submitter?: string | null;
   reviewer: string | null;
   opinion: string | null;
   createdBy: string | null;

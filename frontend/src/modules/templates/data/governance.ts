@@ -25,5 +25,6 @@ export function templateDependencies(target: TemplateRecord): TemplateDependency
   return [...new Map(result.map(row => [row.id, row])).values()];
 }
 export function templateDeletable(row: TemplateRecord) {
+  // 仅「未被引用、未被任务使用的草稿」允许物理删除；已审批版本走停用，不提供物理删除。
   return row.status === 'submitting' && !row.history?.length && templateDependencies(row).length === 0;
 }

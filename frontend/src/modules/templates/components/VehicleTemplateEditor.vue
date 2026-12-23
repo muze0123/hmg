@@ -23,12 +23,16 @@ function entryValid(e: Entry) {
     (!['vehicle','technical'].includes(props.record.type) && !!e.number?.trim())
   ));
 }
-/** 法规编号派生自「引用技术资料」的类型：测试记录 / 报告 / 证书（2026-12-15 用户裁决）。 */
-/** 2026-12-16 用户裁决：法规编号在「适用区域」之前，五类模版统一手选。 */
+/** 车型配置无「法规编号」字段（2026-12-22 用户裁决：列表 + 新增/编辑/详情全部去掉）：
+    其适用区域/适用国家不受法规约束，区域取六区域全集、国家取所选区域的国家，两者恒可选。
+    其余四类（技术资料/测试记录/报告/证书）维持 2026-12-16 裁决：法规手选在区域之前，选定后带出并锁定区域/国家。 */
+const regulationScoped = computed(() => props.record.type !== 'vehicle');
+/** 2026-12-16 用户裁决：法规编号在「适用区域」之前，五类模版统一手选；
+    2026-12-22 起车型配置不再展示法规编号。 */
 const basicKeys = computed<BasicKey[]>(() => [
   'name',
   ...(props.record.type === 'technical' ? ['regulationType'] as BasicKey[] : []),
-  'regulation',
+  ...(regulationScoped.value ? ['regulation'] as BasicKey[] : []),
   'region','country','vehicleType','version','baseVersion',
   ...((TEMPLATE_REFERENCE_KEYS[props.record.type] || []) as BasicKey[]),
   'description','versionNote',
@@ -45,7 +49,7 @@ const extraKeys = computed<ConfigExtraKey[]>(() => {
 });
 /** 引用下拉选项：对应类型的已完成模版；testing/report/certificate 需先选法规，且只显示同法规模版。 */
 function references(type: string) {
-  const list = props.history.filter(r => r.type === type && r.status === 'completed' && !r.disabled);
+  const list = props.history.filter(r => r.type === type && r.status === 'completed');
   if (!['testing', 'report', 'certificate'].includes(props.record.type)) return list;
   const law = props.record.regulation;
   if (!law) return list;
@@ -57,20 +61,22 @@ function clearReferenceSnapshot(key: string) {
 }
 function refOptions(key: string) { return references(REF_KEY_TO_TYPE[key] || ''); }
 function refLabel(item: TemplateRecord) { return `${item.name}  ${item.version}`; }
-/** 法规编号来源（2026-12-16 用户裁决，覆盖 12-15 派生契约）：五类模版全部手选法规；
+/** 法规编号来源（2026-12-16 用户裁决，覆盖 12-15 派生契约）：法规约束类型（技术资料/测试记录/报告/证书）手选法规；
  * 选定法规后适用区域/适用国家随之带出（区域锁定为该法规区域，国家为该法规国家），
- * 未选法规时两者禁用置灰；testing/report/certificate 的引用字段也须先选法规。 */
-const derivedRegulation = computed(() => props.record.regulation);
-function regulationRequired(key: string): boolean { return true; }
-/** 选法规后可用的区域选项：只有该法规对应的区域。 */
+ * 未选法规时两者禁用置灰；testing/report/certificate 的引用字段也须先选法规。
+ * 车型配置无法规编号字段（2026-12-22 用户裁决），不受此约束。 */
+/** 选法规后可用的区域选项：只有该法规对应的区域；
+    车型配置无法规约束（2026-12-22 裁决），区域选项为六区域全集。 */
 const regulationRegions = computed<string[]>(() => {
+  if (!regulationScoped.value) return [...TEMPLATE_REGION_CODES];
   const law = props.record.regulation;
   if (!law) return [];
   const region = regulationRegionOf(law);
   return region ? [region] : [...TEMPLATE_REGION_CODES];
 });
-/** 选法规 + 区域后可用的国家选项。 */
+/** 选法规 + 区域后可用的国家选项；车型配置按所选区域取国家，不依赖法规。 */
 const regulationCountries = computed<string[]>(() => {
+  if (!regulationScoped.value) return [];
   const law = props.record.regulation;
   if (!law) return [];
   const country = regulationCountryOf(law, props.record.region);
@@ -88,9 +94,14 @@ function onRegulationChange(value: unknown) {
     (props.record as unknown as Record<string, unknown>)[key] = '';
   }
 }
-/** 区域变化（用户手改）：国家在法规映射范围内重新带出，否则清空。 */
+/** 区域变化（用户手改）：国家在法规映射范围内重新带出，否则清空。
+    车型配置无法规约束（2026-12-22 裁决）：区域变化时清空已选国家，由国家下拉按新区域重新选择。 */
 function onRegionChange(value: unknown) {
   const region = String(value || '');
+  if (!regulationScoped.value) {
+    (props.record as unknown as Record<string, unknown>).country = '';
+    return;
+  }
   const law = props.record.regulation;
   const country = regulationCountryOf(law, region);
   (props.record as unknown as Record<string, unknown>).country = country;
@@ -140,10 +151,13 @@ async function validate() {
   return !errors && !missingRef && props.record.entries.length > 0 && props.record.entries.every(entry => entryValid(entry) && certificateMappingValid(entry));
 }
 defineExpose({ validate });
-/** 国家选项：选定法规后限定为该法规的国家；未定法规由禁用态兜底。 */
+/** 国家选项：法规约束类型（四类）选定法规后限定为该法规的国家；未定法规由禁用态兜底。
+    车型配置无法规约束（2026-12-22 裁决）：按所选适用区域的国家列表。 */
 const countries = computed<string[]>(() => {
-  const scoped = regulationCountries.value;
-  if (scoped.length) return scoped;
+  if (regulationScoped.value) {
+    const scoped = regulationCountries.value;
+    if (scoped.length) return scoped;
+  }
   return regionCountries[props.record.region] || [];
 });
 /** 国家展示文案：语义 code 走 templates.countries 翻译；ISO 两码（表单旧口径）走 Intl.DisplayNames。 */
@@ -223,8 +237,8 @@ function placeholder(key: string, select = false) { return t(select ? 'templateE
         <a-select v-if="key === 'regulationType'" v-model="record.regulationType" :placeholder="placeholder(key,true)" allow-clear :aria-label="t('templateEditor.regulationType')"><a-option v-for="code in ['basic','single']" :key="code" :value="code">{{ t(code === 'basic' ? 'templateEditor.basicRegulation' : 'templateEditor.single') }}</a-option></a-select>
         <a-select v-else-if="key === 'regulation'" v-model="record.regulation" :placeholder="placeholder(key,true)" allow-clear allow-search :aria-label="t('templates.regulation')" @change="onRegulationChange"><a-option v-for="code in TEMPLATE_REGULATIONS" :key="code" :value="code">{{ code }}</a-option></a-select>
         <a-textarea v-else-if="key === 'description' || key === 'versionNote'" v-model="record[key]" :placeholder="placeholder(key)" :max-length="200" show-word-limit allow-clear :aria-label="t(key === 'description' ? 'templates.description' : 'templateEditor.versionNote')" />
-        <a-select v-else-if="key === 'region'" v-model="record.region" :disabled="!record.regulation" :placeholder="record.regulation ? placeholder('region', true) : t('templateEditor.needRegulation')" allow-clear :aria-label="t('templates.region')" @change="onRegionChange"><a-option v-for="region in regulationRegions" :key="region" :value="region">{{ t(`templates.regions.${region}`) }}</a-option></a-select>
-        <a-select v-else-if="key === 'country'" v-model="record.country" :disabled="!record.regulation" :placeholder="record.regulation ? placeholder('country', true) : t('templateEditor.needRegulation')" allow-search allow-clear :aria-label="t('templates.country')"><a-option v-for="country in countries" :key="country" :value="country">{{ countryLabel(country) }}</a-option></a-select>
+        <a-select v-else-if="key === 'region'" v-model="record.region" :disabled="regulationScoped && !record.regulation" :placeholder="!regulationScoped || record.regulation ? placeholder('region', true) : t('templateEditor.needRegulation')" allow-clear :aria-label="t('templates.region')" @change="onRegionChange"><a-option v-for="region in regulationRegions" :key="region" :value="region">{{ t(`templates.regions.${region}`) }}</a-option></a-select>
+        <a-select v-else-if="key === 'country'" v-model="record.country" :disabled="regulationScoped && !record.regulation" :placeholder="!regulationScoped || record.regulation ? placeholder('country', true) : t('templateEditor.needRegulation')" allow-search allow-clear :aria-label="t('templates.country')"><a-option v-for="country in countries" :key="country" :value="country">{{ countryLabel(country) }}</a-option></a-select>
         <a-select v-else-if="key === 'vehicleType'" v-model="record.vehicleType" :placeholder="placeholder('vehicleType', true)" allow-clear :aria-label="t('templates.vehicleType')"><a-option v-for="code in TEMPLATE_VEHICLE_TYPE_CODES" :key="code" :value="code">{{ t(`templates.vehicleTypes.${code}`) }}</a-option></a-select>
         <a-select v-else-if="key === 'baseVersion'" v-model="record.baseVersion" class="base-version-select" :placeholder="placeholder('baseVersion', true)" allow-clear :aria-label="t('templateEditor.baseVersion')" @change="value => inherit(String(value))"><a-option v-for="item in historical" :key="item.id" :value="item.id" :label="baseVersionLabel(item)"><span class="base-version-option"><span class="base-version-name">{{ item.name }}</span><span class="base-version-value">{{ item.version }}</span></span></a-option></a-select>
         <a-select v-else-if="key in REF_KEY_TO_TYPE" v-model="record[key]" @change="clearReferenceSnapshot(key)" class="base-version-select" :data-ref="key" :disabled="refDisabled(key)" :placeholder="refPlaceholder(key)" allow-search allow-clear :aria-label="basicLabel(key)"><a-option v-for="item in refOptions(key)" :key="item.id" :value="item.id" :label="refLabel(item)"><span class="base-version-option"><span class="base-version-name">{{ item.name }}</span><span class="base-version-value">{{ item.version }}</span></span></a-option></a-select>

@@ -1,3 +1,4 @@
+import { TASK_STATUSES } from '../../../shared/taskLifecycle';
 import { sectionRegulations } from './regulations';
 import { reactive } from 'vue';
 import { sectionSeeds } from './fixtures';
@@ -10,7 +11,7 @@ import { MOCK_CURRENT_USER, projects } from '../../projects/data/projects';
  * 任务编号 / 任务名称 / 法规编号 / 日期为业务原文，不进翻译字典。
  * 数据覆盖全部状态与任务类型，方便筛选、排序、分页的交互验收。
  */
-export const STATUS_CODES = ['pending', 'active', 'reviewing', 'completed', 'rejected', 'withdrawn', 'voided'] as const;
+export const STATUS_CODES = TASK_STATUSES;
 export const TYPE_CODES = ['technical', 'test', 'certificate', 'report', 'vehicle'] as const;
 export const PRIORITY_CODES = ['urgent', 'high', 'medium', 'low'] as const;
 
@@ -51,7 +52,7 @@ export interface Item {
   actual: string;
 }
 
-/** Local records retain their IDs and cover all seven section lifecycle states. */
+/** Local records retain their IDs and cover all eight section lifecycle states. */
 export const items = reactive<Item[]>(sectionSeeds.map(row => {
   const task = projects.value.find(task => task.id === row.project)!;
   const code = row.type === 'test' ? 'testing' : row.type;

@@ -173,9 +173,8 @@ async function save(submit: boolean) {
         const previous = record.value?.subTasks.find(old => old.code === task.code);
         const unchanged = record.value?.brand === form.brand && record.value?.series === form.series && record.value?.model === form.model
           && previous?.executor === task.executor && previous?.reviewer === task.reviewer && previous?.template === task.template;
-        // 仅返工重提（已驳回 / 撤回恢复）且配置未变时保留原子项状态；首次提交或待提交草稿提交按新建口径初始化
-        // （2026-12-17 复核修复：原实现草稿提交后车型子项沿用草稿的待处理，未进入进行中）。
-        task.status = resumed && unchanged && previous ? previous.status : task.code === 'vehicle' ? 'active' : 'pending';
+        // 首次下发的所有分项均待处理；车型配置仍需在分项执行时分配标签负责人。
+        task.status = resumed && unchanged && previous ? previous.status : 'pending';
         if (resumed && unchanged && previous?.returnedFromReview) task.returnedFromReview = true;
       });
       // 处理人记录：执行提交把当前用户记入 handledBy（与分项执行提交同口径）→ 计入「已处理的」。
@@ -197,7 +196,7 @@ async function save(submit: boolean) {
     }];
     if (submit && !resubmit) {
       nextProject.history.push(...selected.map(task => ({
-        id: `${Date.now()}-${task.code}`, action: task.code === 'vehicle' ? 'execute' as const : 'create' as const,
+        id: `${Date.now()}-${task.code}`, action: 'create' as const,
         actor: MOCK_CURRENT_USER.name, time: nextProject.updatedAt, taskCodes: [task.code], taskName: nextProject.name,
       })));
     }
@@ -234,6 +233,36 @@ async function save(submit: boolean) {
       }
     }
     if (submit) synchronizeMainSections(nextProject);
+    // 2026-12-21 口径：主任务已驳回 / 已撤回编辑重提后，全量重新审批——
+    // 主任务进入进行中，关联分项与子任务统一更新为审批中，旧审批结论作废、填写内容与历史保留。
+    if (submit && (record.value.status === 'withdrawn' || record.value.status === 'rejected' || record.value.descendantsPaused)) {
+      const { items } = await import('../../sections/data/items');
+      const { technicalTasks } = await import('../../technical/data/technical');
+      const { executionRecords } = await import('../../task-execution/data/workspace');
+      const { vehicleRecords } = await import('../../vehicle/data/vehicle');
+      const { startExecutionRound } = await import('../../../shared/executionDependencies');
+      for (const task of nextProject.subTasks) { task.status = 'reviewing'; delete task.returnedFromReview; }
+      for (const section of items.filter(row => row.project === nextProject.id)) {
+        section.status = 'reviewing';
+        section.executionSubmitted = true;
+        section.reviewedAt = '';
+        section.actual = '';
+        for (const entry of section.entries || []) entry.approval = 'pending';
+      }
+      const children = [
+        ...technicalTasks.filter(row => row.project === nextProject.id),
+        ...vehicleRecords.value.filter(row => row.projectId === nextProject.id),
+        ...Object.values(executionRecords).flat().filter(row => row.project === nextProject.id),
+      ];
+      for (const child of children) {
+        child.sourceProject = JSON.parse(JSON.stringify(nextProject));
+        startExecutionRound(child);
+        child.status = 'reviewing';
+        child.returnedFromReview = false;
+      }
+      nextProject.status = 'active';
+      nextProject.sectionApprovalReady = false;
+    }
     Object.assign(record.value, nextProject);
     initial.value = JSON.stringify(form);
     submitted.value = submit;

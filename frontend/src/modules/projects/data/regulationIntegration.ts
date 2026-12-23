@@ -32,7 +32,8 @@ export function synchronizeMainSections(project: Project) {
     if (task.project === project.id && !(project.regulations ?? []).includes(task.regulation)) technicalTasks.splice(index, 1);
   }
   for (const module of ['testing', 'reports', 'certificates'] as const) {
-    executionRecords[module] = executionRecords[module].filter(task => task.project !== project.id || (project.regulations ?? []).includes(task.regulation));
+    const kept = executionRecords[module].filter(task => task.project !== project.id || (project.regulations ?? []).includes(task.regulation));
+    executionRecords[module].splice(0, executionRecords[module].length, ...kept);
   }
 
   for (const child of project.subTasks) {
@@ -41,14 +42,18 @@ export function synchronizeMainSections(project: Project) {
     if (!section) {
       section = { id: `${project.id}-${type}-section`, project: project.id, type, name: project.name,
         get law() { return (this.entries ?? []).map(entry => entry.law).filter(Boolean).join('、'); },
-        creator: MOCK_CURRENT_USER.accountId, handledBy: [], ccUsers: [], entries: [], executionSubmitted: type === 'vehicle',
+        creator: MOCK_CURRENT_USER.accountId, handledBy: [], ccUsers: [], entries: [], executionSubmitted: false,
         priority: project.priority, status: child.status === 'submitting' ? 'pending' : child.status,
         createdAt: project.createdAt, executor: child.executor, reviewer: child.reviewer,
-        executedAt: type === 'vehicle' ? project.updatedAt : '', reviewedAt: '', start: project.updatedAt.slice(0, 10), end: child.target, actual: '' };
+        executedAt: '', reviewedAt: '', start: project.updatedAt.slice(0, 10), end: child.target, actual: '' };
       items.push(section);
     }
     section.name = project.name; section.end = child.target; section.executor = child.executor; section.reviewer = child.reviewer;
-    if (type === 'vehicle') { section.status = child.status === 'submitting' ? 'pending' : child.status; continue; }
+    if (type === 'vehicle') {
+      section.status = child.status;
+      if (child.status === 'pending') { section.executionSubmitted = false; section.tagOwners = {}; section.executedAt = ''; section.reviewedAt = ''; section.actual = ''; }
+      continue;
+    }
     const before = (section.entries ?? []).map(entry => entry.law).join('\n');
     const rows = inheritedSectionRows(project, section);
     // A preserved immutable filled record keeps its chosen snapshot; new rows start unconfigured.

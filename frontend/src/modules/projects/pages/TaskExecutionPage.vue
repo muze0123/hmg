@@ -1,11 +1,14 @@
 <script setup lang="ts">
+import { projectRejectionReason } from '../data/history';
+import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
+import AppDetailHeader from '../../../design/components/AppDetailHeader.vue';
 import { computed, nextTick, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Message } from '@arco-design/web-vue';
-import { IconLeft } from '@arco-design/web-vue/es/icon';
+import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
-import { projects, projectStatus, MOCK_CURRENT_USER, decideProject } from '../data/projects';
+import { projects, projectStatus, MOCK_CURRENT_USER, decideProject, withdrawProject } from '../data/projects';
 import TaskDetailSection from '../components/TaskDetailSection.vue';
 import TaskExecutionDrawer from '../components/TaskExecutionDrawer.vue';
 const route = useRoute();
@@ -13,15 +16,24 @@ const router = useRouter();
 const { t } = useI18n();
 const record = computed(() => projects.value.find(item => item.id === route.params.id));
 const status = computed(() => record.value ? projectStatus(record.value) : 'pending');
-/* 已撤回任务只读（2026-12-16 用户裁决）：直接访问 /projects/:id/execute 也不打开执行抽屉。 */
+/* 已撤回任务不直接打开执行抽屉；主任务自身已撤回仅负责人可编辑重提（2026-12-21 终版）。 */
 const drawerOpen = ref(route.path.endsWith('/execute') && status.value === 'pending');
-/* 已驳回返工（2026-12-17 用户裁决：已驳回需去处理）：详情页顶部提供【编辑】，打开编辑抽屉回显并重新提交。 */
+/* 已驳回 / 已撤回返工：详情页顶部提供【编辑】，打开编辑抽屉回显并重新提交。 */
 const editOpen = ref(false);
 
-/* 主任务审批模式（2026-12-17 用户裁决）：?action=review 且任务审批中、当前用户为审批人时，
-   顶部操作区块渲染【取消】【驳回】【通过】三键；权限由入口 + 状态 + 审批人共同收敛。 */
-const reviewing = computed(() => !!record.value && route.query.action === 'review'
+/* 主任务审批模式（2026-12-17 用户裁决；2026-12-18 补充）：进入任务详情即渲染审批操作——
+   任务审批中且当前用户为主任务审批人时显示三键（无论是否经列表【审批】携带 ?action=review 进入，
+   从任务编号链接 / 【详情】进入同一详情页同样显示）；非审批人或状态已变化时不渲染。 */
+const reviewing = computed(() => !!record.value
   && status.value === 'reviewing' && record.value.reviewer === MOCK_CURRENT_USER.name);
+const canWithdraw = computed(() => status.value === 'reviewing' && record.value?.owner === MOCK_CURRENT_USER.name);
+const canResubmit = computed(() => status.value === 'withdrawn' && record.value?.owner === MOCK_CURRENT_USER.name);
+const withdrawalVisible = ref(false);
+function confirmWithdrawal() {
+  if (!canWithdraw.value || !record.value || busy.value) return;
+  if (withdrawProject(record.value.id)) { withdrawalVisible.value = false; Message.success(t('taskWithdrawal.success')); }
+  else Message.warning(t('taskWithdrawal.changed'));
+}
 const approval = ref<'completed' | 'rejected'>();
 const opinion = ref('');
 const opinionError = ref(false);
@@ -55,11 +67,20 @@ async function confirmApproval() {
 </script>
 <template>
 <main v-if="record" class="task-detail">
-  <header class="detail-toolbar"><nav class="detail-crumb" :aria-label="t('taskExecution.title')"><router-link to="/projects"><IconLeft />{{ t('projects.title') }}</router-link><span>/</span><strong aria-current="page">{{ t('taskExecution.title') }}</strong></nav>
-    <a-space v-if="reviewing"><a-button class="app-btn-neutral" :disabled="busy" @click="router.push('/projects')">{{ t('projectApproval.cancel') }}</a-button><a-button class="app-btn-neutral" :disabled="busy" @click="openApproval('rejected')">{{ t('projectApproval.reject') }}</a-button><a-button type="primary" :loading="busy" @click="openApproval('completed')">{{ t('projectApproval.pass') }}</a-button></a-space>
-    <a-space v-else-if="status === 'pending'"><a-button @click="router.push('/projects')">{{ t('taskExecution.cancel') }}</a-button><a-button type="primary" @click="drawerOpen=true">{{ t('projects.execute') }}</a-button></a-space>
-    <a-space v-else-if="status === 'rejected'"><a-button @click="router.push('/projects')">{{ t('taskExecution.cancel') }}</a-button><a-button type="primary" @click="editOpen=true">{{ t('projects.edit') }}</a-button></a-space>
-  </header>
+  <AppDetailHeader ancestor-to="/projects" :ancestor-label="t('projects.title')" :current-label="t('taskExecution.title')">
+    <template v-if="reviewing || canWithdraw || canResubmit || ['pending','submitting','rejected'].includes(status)" #actions>
+    <a-space>
+      <a-button class="app-btn-neutral" :disabled="busy" @click="router.push('/projects')">{{ t('projectApproval.cancel') }}</a-button>
+      <a-button v-if="canWithdraw" class="app-btn-neutral" :disabled="busy" @click="withdrawalVisible=true">{{ t('taskWithdrawal.action') }}</a-button>
+      <a-button v-if="reviewing" class="app-btn-neutral" :disabled="busy" @click="openApproval('rejected')">{{ t('projectApproval.reject') }}</a-button>
+      <a-button v-if="reviewing" type="primary" :loading="busy" @click="openApproval('completed')">{{ t('projectApproval.pass') }}</a-button>
+      <a-button v-if="status === 'pending'" type="primary" @click="drawerOpen=true">{{ t('projects.execute') }}</a-button>
+      <a-button v-if="['submitting','rejected'].includes(status) || canResubmit" type="primary" @click="editOpen=true">{{ t('projects.edit') }}</a-button>
+    </a-space>
+    </template>
+  </AppDetailHeader>
+  <RejectionNotice :status="status" :reason="projectRejectionReason(record)" />
+  <ConfirmDialog v-model:visible="withdrawalVisible" :title="t('taskWithdrawal.confirm', { name: record.name })" :description="t('taskWithdrawal.description')" @confirm="confirmWithdrawal" />
   <TaskDetailSection v-for="block in (['task', 'vehicles', 'regulations', 'sections', 'subtasks', 'timeline'] as const)" :key="block" :record="record" :block="block" />
   <TaskExecutionDrawer v-if="drawerOpen" v-model:visible="drawerOpen" :task-id="record.id" />
   <TaskExecutionDrawer v-if="editOpen" v-model:visible="editOpen" :task-id="record.id" edit />
@@ -80,5 +101,5 @@ async function confirmApproval() {
 </template>
 <style scoped>
 
-.task-detail{display:flex;flex-direction:column;gap:var(--mt-ds-space-3);min-width:0}.detail-toolbar{display:flex;align-items:center;justify-content:space-between;gap:var(--mt-ds-space-4);background:var(--app-surface);padding:var(--mt-ds-space-4);flex-wrap:wrap}.detail-crumb{display:flex;align-items:center;gap:var(--mt-ds-space-2);font-size:var(--mt-ds-font-body)}.detail-crumb a{display:flex;align-items:center;gap:var(--mt-ds-space-2);color:var(--color-text-3);text-decoration:none}.detail-crumb a:hover,.detail-crumb a:focus-visible{color:rgb(var(--primary-6))}.detail-crumb>span{color:var(--color-text-3)}.detail-crumb strong{font-weight:600;color:var(--color-text-1)}
+.task-detail{display:flex;flex-direction:column;gap:var(--mt-ds-space-3);min-width:0}
 </style>

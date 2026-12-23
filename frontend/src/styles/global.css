@@ -593,6 +593,13 @@ body .arco-textarea-wrapper.arco-textarea-disabled {
   display: flex; flex-direction: column; overflow: hidden;
   padding: 0 16px 16px;
 }
+/* 收缩分工（2026-12-18 修复）：只有表格区可收缩并内部滚动，是唯一的垂直滚动 owner。
+   Tab 导航 / 筛选条 / 说明条 / 分页器一律 flex-shrink: 0。此前这些区块均为 0 1 auto，
+   导出数据页多出 48px 说明条后空间不足，flex 把 .arco-tabs 压到 33px（原 40px），
+   而 .arco-tabs-nav 不收缩仍为 40px，根节点 overflow:hidden 裁掉 nav 底部 7px，
+   导致 nav::before 的 1px 分割线消失、筛选区上移与导航重叠——两页签预览不一致。 */
+.tc-drawer .tc-body > * { flex-shrink: 0; }
+.tc-drawer .tc-body > .tc-table-wrap { flex: 0 1 auto; }
 .tc-drawer .arco-tabs-nav { margin-bottom: 0; }
 .tc-drawer .arco-tabs-content { display: none; }
 /* 抽屉筛选控件几何由上方 app-filter-unit 统一为 200px（DESIGN.md 筛选几何 [Project]），
@@ -725,4 +732,58 @@ body .arco-textarea-wrapper.arco-textarea-disabled {
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+}
+
+/* Data-list headers share one geometry across pages, drawers and native tables. */
+body .arco-table .arco-table-container .arco-table-th,
+body table[class][class] thead > tr > th {
+  box-sizing: border-box;
+  height: 50px;
+  padding: 0 12px;
+  border: 0;
+  vertical-align: middle;
+}
+body .arco-table .arco-table-container .arco-table-th .arco-table-cell {
+  padding-top: 0;
+  padding-bottom: 0;
+  min-height: 0;
+}
+body .arco-table .arco-table-container .arco-table-th::before {
+  display: none;
+}
+
+/* 2026-12-23 全局裁决（二轮修订）：列排序升降后 Arco 会给整列（表头 .arco-table-th +
+   数据 .arco-table-td 均挂 .arco-table-col-sorted）叠加灰底高亮，与「白底、无斑马纹」
+   契约冲突。最终口径：数据区单元格保持无背景（transparent，零列底色）；仅排序列的
+   表头单元格显示淡色指示（fill-1，区别于表头常规 fill-2 底），让用户点击后能立刻
+   看到「排序已生效」的可见反馈，数据区仍然干净。行 hover 高亮不受影响。 */
+body .arco-table .arco-table-container .arco-table-td.arco-table-col-sorted {
+  background-color: transparent;
+}
+body .arco-table .arco-table-container .arco-table-th.arco-table-col-sorted {
+  background-color: var(--color-fill-1);
+}
+
+/* 2026-12-22 全局裁决：列表数据区随内容自然收高，分页器始终紧随数据列表右下角
+   （16px 间距、右对齐），不得用最小高度把表格撑到页面底部。原 `--app-list-data-min-height`
+   会把短列表撑到 540px + 50px 表头，导致最后一行与分页器间出现大块空白。 */
+
+/* One horizontal inset for both header and body; do not stack cell and wrapper padding. */
+body .arco-table .arco-table-container .arco-table-th,
+body .arco-table .arco-table-container .arco-table-td {
+  padding-left: 0;
+  padding-right: 0;
+}
+body .arco-table .arco-table-container .arco-table-cell {
+  padding-left: 12px;
+  padding-right: 12px;
+  text-align: left;
+}
+body .arco-table .arco-table-container .arco-table-th-title {
+  text-align: left;
+}
+body table[class][class] thead > tr > th,
+body table[class][class] tbody > tr > td {
+  padding-left: 12px;
+  padding-right: 12px;
 }

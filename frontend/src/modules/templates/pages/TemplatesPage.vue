@@ -2,7 +2,7 @@
 import { templateDependencies, templateDeletable } from '../data/governance';
 import { snapshotReferences } from '../../../shared/executionDependencies';
 import { useSamePageNavigation } from '../../../shared/composables/samePageNavigation';
-import { computed, reactive, ref, watch, toRaw } from 'vue';
+import { computed, reactive, ref, watch, toRaw, nextTick } from 'vue';
 import { useRouter, useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { type TableColumnData, type FileItem, Message } from '@arco-design/web-vue';
@@ -36,6 +36,8 @@ const route = useRoute();
 const router = useRouter();
 const dependencyTarget = ref<TemplateRecord>();
 const dependencyRows = computed(() => dependencyTarget.value ? templateDependencies(dependencyTarget.value) : []);
+/** 无关联引用时区分「已审批版本 / 存在历史版本」两类阻断原因，避免空列表无提示。 */
+const dependencyReason = computed(() => !dependencyTarget.value ? '' : dependencyTarget.value.history?.length ? t('dependencyGuard.deleteBlockedHistory') : t('dependencyGuard.deleteBlockedNoRefs'));
 const usage = computed(() => route.meta.templateUsage === true);
 /** 使用记录详情：抽屉形态（2026-12-17 用户裁决），替代原 query 驱动的页内子页面。 */
 const usageDetailId = ref('');
@@ -276,7 +278,7 @@ function optionText(group: 'regions' | 'countries' | 'vehicleTypes', code: strin
 }
 function configCellText(row: TemplateRecord, key: string): string {
   if (key === 'type') return t(`templates.${row.type}`);
-  if (key === 'status') return row.disabled ? `${t(`templates.${row.status}`)} · ${t('dependencyGuard.disabled')}` : t(`templates.${row.status}`);
+  if (key === 'status') return t(`templates.${row.status}`);
   if (key === 'region') return optionText('regions', row.region);
   if (key === 'country') return optionText('countries', row.country);
   if (key === 'vehicleType') return optionText('vehicleTypes', row.vehicleType);
@@ -391,6 +393,7 @@ const configColumns = computed<TableColumnData[]>(() => [
     dataIndex: key,
     slotName: 'configField',
     width: CONFIG_WIDTHS[key],
+    fixed: key === visibleConfigColumnKeys.value[0] ? 'left' as const : undefined,
     ellipsis: true,
     sortable: {
       sortDirections: ['ascend', 'descend'] as ('ascend' | 'descend')[],
@@ -545,7 +548,7 @@ async function confirmImport() {
    （提交人：详情 / 撤回 / 复制；审批人：详情 / 审批 / 复制）。
    超过两个动作时按 DESIGN.md · Row action overflow，前两个直显，其余收进 hover 触发的「…」下拉，
    删除项为 danger 语义色。 */
-type RowAction = 'view' | 'edit' | 'copy' | 'delete' | 'withdraw' | 'approve' | 'disable' | 'enable' | 'newVersion';
+type RowAction = 'view' | 'edit' | 'copy' | 'delete' | 'withdraw' | 'approve';
 function configRowActions(row: TemplateRecord): RowAction[] {
   switch (row.status) {
     case 'submitting': return ['view', 'edit', 'copy', 'delete'];
@@ -557,7 +560,7 @@ function configRowActions(row: TemplateRecord): RowAction[] {
       acts.push('copy', 'delete');
       return acts;
     }
-    case 'completed': return ['view', 'copy', 'newVersion', row.disabled ? 'enable' : 'disable', 'delete'];
+    case 'completed': return ['view', 'copy', 'delete'];
     case 'rejected': return ['view', 'edit', 'copy', 'delete'];
     case 'withdrawn': return ['view', 'edit', 'copy', 'delete'];
     default: return ['view'];
@@ -565,13 +568,28 @@ function configRowActions(row: TemplateRecord): RowAction[] {
 }
 /** 审批中行把全部业务操作（详情/撤回/审批）直显、复制/删除进「更多」，与证书管理同款；其余状态沿用前 2 项直显。 */
 function directActions(row: TemplateRecord): RowAction[] {
-  const acts = configRowActions(row);
-  return row.status === 'reviewing' ? acts.filter(action => action !== 'copy' && action !== 'delete') : acts.slice(0, 2);
+  const available = configRowActions(row);
+  return available.length > 3 ? available.slice(0, 2) : available;
 }
 function overflowActions(row: TemplateRecord): RowAction[] {
-  const acts = configRowActions(row);
-  return row.status === 'reviewing' ? acts.filter(action => action === 'copy' || action === 'delete') : acts.slice(2);
+  const available = configRowActions(row);
+  return available.length > 3 ? available.slice(2) : [];
 }
+
+const detailRecord = computed(() => selected.value && (records.value.find(row => row.id === selected.value!.id) || selected.value));
+const detailActions = computed(() => detailRecord.value ? configRowActions(detailRecord.value).filter(action => action !== 'view') : []);
+const detailExtras = computed(() => detailActions.value.filter(action => !['edit','withdraw','approve'].includes(action)));
+function openDetailDecision(result: 'pass' | 'reject') {
+  if (!detailRecord.value || !isReviewer(detailRecord.value) || detailRecord.value.status !== 'reviewing') return;
+  approveTarget.value = detailRecord.value; approveResult.value = result; approveOpinion.value = ''; approvalError.value = false;
+  nextTick(() => document.getElementById('template-approval-opinion')?.focus());
+}
+watch(records, rows => {
+  if (!editing.value && selected.value) {
+    const stored = rows.find(row => row.id === selected.value!.id);
+    if (stored) { selected.value = structuredClone(toRaw(stored)); baseline.value = JSON.stringify(selected.value); }
+  }
+}, { deep: true });
 function actionLabel(action: RowAction): string { return t(`templates.${action}`); }
 
 const deleteTarget = ref<TemplateRecord>();
@@ -579,6 +597,7 @@ const withdrawTarget = ref<TemplateRecord>();
 const approveTarget = ref<TemplateRecord>();
 const approveResult = ref('');
 const approveOpinion = ref('');
+const approvalError = ref(false);
 function closeApprove() { approveTarget.value = undefined; }
 
 function copyRow(row: TemplateRecord) {
@@ -603,22 +622,12 @@ function copyRow(row: TemplateRecord) {
   baseline.value = JSON.stringify(copy);
 }
 function runAction(action: RowAction, row: TemplateRecord) {
-  if (action === 'disable' || action === 'enable') {
-    const next = structuredClone(toRaw(row)); next.disabled = action === 'disable';
-    (next.events ||= []).push({ action, actor: currentUser.value, time: clockText(new Date()) });
-    try { commitTemplateRecords(records.value.map(item => item.id === next.id ? next : item)); }
-    catch { Message.error(t('techExecution.failed')); }
-    return;
-  }
-  if (action === 'newVersion') { open(row, true); if (selected.value) { selected.value.version = ''; selected.value.baseVersion = row.version; } return; }
   if (action === 'view') { open(row, false); return; }
   if (action === 'edit') { open(row, true); return; }
   if (action === 'copy') { copyRow(row); return; }
   if (action === 'delete') { if (!templateDeletable(row)) dependencyTarget.value = row; else deleteTarget.value = row; return; }
   if (action === 'withdraw') { withdrawTarget.value = row; return; }
-  approveResult.value = '';
-  approveOpinion.value = '';
-  approveTarget.value = row;
+  if (action === 'approve') { open(row, false); return; }
 }
 function onRowMoreSelect(value: unknown, row: TemplateRecord) {
   if (typeof value === 'string') runAction(value as RowAction, row);
@@ -638,12 +647,13 @@ function confirmDelete() {
     Message.error(t('techExecution.failed')); return;
   }
   deleteTarget.value = undefined;
+  if (selected.value?.id === target.id) selected.value = undefined;
   Message.success(t('templates.deleted'));
 }
 function confirmWithdraw() {
   const target = withdrawTarget.value;
   const stored = target && records.value.find(item => item.id === target.id);
-  if (!stored || stored.status !== 'reviewing') { Message.error(t('techExecution.changed')); return; }
+  if (!stored || stored.status !== 'reviewing' || !isSubmitter(stored)) { Message.error(t('techExecution.changed')); return; }
   const row = structuredClone(toRaw(stored));
   if (row) {
     (row.events ||= []).push({ action: 'withdraw', actor: currentUser.value, time: clockText(new Date()) });
@@ -656,10 +666,10 @@ function confirmWithdraw() {
   Message.success(t('templates.withdrawnMsg'));
 }
 function confirmApprove() {
-  if (!approveResult.value || !approveOpinion.value.trim()) { Message.error(t('templates.approveRequired')); return; }
+  if (!approveResult.value || !approveOpinion.value.trim() || Array.from(approveOpinion.value).length > 200) { approvalError.value = true; nextTick(() => document.getElementById('template-approval-opinion')?.focus()); return; }
   const target = approveTarget.value;
   const stored = target && records.value.find(item => item.id === target.id);
-  if (!stored || stored.status !== 'reviewing') { Message.error(t('techExecution.changed')); return; }
+  if (!stored || stored.status !== 'reviewing' || !isReviewer(stored)) { Message.error(t('techExecution.changed')); return; }
   const row = structuredClone(toRaw(stored));
   if (row) {
     (row.events ||= []).push({ action: approveResult.value === 'pass' ? 'approved' : 'rejected', actor: currentUser.value, time: clockText(new Date()), opinion: approveOpinion.value });
@@ -769,40 +779,7 @@ onBeforeRouteUpdate(async () => {
 
 <template>
   <section class="templates-page">
-    <template v-if="approveTarget">
-      <!-- 审批为页内子页面（2026-11-23 用户裁决）：面包屑首级跟随类型 tab，与新增 / 详情 / 编辑 / 复制一致。 -->
-      <AppDetailHeader
-        :ancestor-back="closeApprove"
-        :ancestor-label="tabLabel"
-        :current-label="t('templates.approve')"
-      >
-        <template #actions>
-          <a-button class="template-outline" @click="closeApprove">{{ t('templates.cancel') }}</a-button>
-          <a-button type="primary" @click="confirmApprove">{{ t('templates.confirm') }}</a-button>
-        </template>
-      </AppDetailHeader>
-      <section class="approve-panel">
-        <div class="approve-field">
-          <AppFieldLabel as="label" :text="t('templates.approveResult')" :colon="true" />
-          <a-radio-group v-model="approveResult">
-            <a-radio value="pass">{{ t('templates.approvePass') }}</a-radio>
-            <a-radio value="reject">{{ t('templates.approveReject') }}</a-radio>
-          </a-radio-group>
-        </div>
-        <div class="approve-field">
-          <AppFieldLabel as="label" :text="t('templates.approveOpinion')" :colon="true" />
-          <a-textarea
-            v-model="approveOpinion"
-            :placeholder="t('templates.approveOpinionPlaceholder')"
-            :max-length="200"
-            :auto-size="{ minRows: 3, maxRows: 5 }"
-            show-word-limit
-            allow-clear
-          />
-        </div>
-      </section>
-    </template>
-    <template v-else-if="!selected">
+    <template v-if="!selected">
       <AppDetailHeader v-if="usage" ancestor-to="/templates/configuration" :ancestor-label="t('templates.filling')" :current-label="t('templates.usage')" />
       <!-- 筛选条件区：类型 tab 归入同一面板；字段名称在上、200px 控件在下，查询组紧跟最后字段 -->
       <form class="filter-panel app-filter-strip" @submit.prevent="usage ? applyUsageFilters() : applyConfigFilters()">
@@ -1034,12 +1011,21 @@ onBeforeRouteUpdate(async () => {
       <AppDetailHeader
         :ancestor-back="close"
         :ancestor-label="tabLabel"
-        :current-label="editing ? (copying ? t('templateEditor.copyTitle') : records.some(r => r.id === selected!.id) ? t('templates.edit') : t('templates.new')) : t('templates.view')"
+        :current-label="editing ? (copying ? t('templateEditor.copyTitle') : records.some(r => r.id === selected!.id) ? t('templates.editTemplate') : t('templates.new')) : t('templates.view')"
       >
-        <template #actions>
-          <a-button v-if="editing" class="template-outline" @click="close">{{ t('templates.cancel') }}</a-button>
-          <a-button v-if="editing" class="template-outline" @click="save(false)">{{ t('templates.save') }}</a-button>
-          <a-button v-if="editing" type="primary" @click="save(true)">{{ t('templateEditor.submit') }}</a-button>
+        <template v-if="editing || detailActions.length" #actions>
+          <a-button class="template-outline" @click="close">{{ t('templates.cancel') }}</a-button>
+          <template v-if="editing">
+            <a-button class="template-outline" @click="save(false)">{{ t('templates.save') }}</a-button>
+            <a-button type="primary" @click="save(true)">{{ t('templateEditor.submit') }}</a-button>
+          </template>
+          <template v-else-if="detailRecord">
+            <a-button v-if="detailActions.includes('withdraw')" class="template-outline" @click="runAction('withdraw',detailRecord)">{{ t('templates.withdraw') }}</a-button>
+            <a-button v-for="action in detailExtras" :key="action" class="template-outline" :status="action === 'delete' ? 'danger' : 'normal'" @click="runAction(action,detailRecord)">{{ actionLabel(action) }}</a-button>
+            <a-button v-if="detailActions.includes('edit')" type="primary" @click="runAction('edit',detailRecord)">{{ t('templates.edit') }}</a-button>
+            <a-button v-if="detailActions.includes('approve')" class="template-outline" @click="openDetailDecision('reject')">{{ t('vehicle.reject') }}</a-button>
+            <a-button v-if="detailActions.includes('approve')" type="primary" @click="openDetailDecision('pass')">{{ t('vehicle.pass') }}</a-button>
+          </template>
         </template>
       </AppDetailHeader>
       <section class="editor-panel" :class="{ 'vehicle-editor-panel': editing || !usage }">
@@ -1056,7 +1042,15 @@ onBeforeRouteUpdate(async () => {
     <a-modal :visible="!!dependencyTarget" :title="t('dependencyGuard.deleteBlocked')" :footer="false" @cancel="dependencyTarget = undefined">
     <p>{{ t('dependencyGuard.deleteRule') }}</p>
     <a-list v-if="dependencyRows.length"><a-list-item v-for="item in dependencyRows" :key="item.id"><a-button type="text" @click="item.template ? (open(item.template, false), dependencyTarget = undefined) : item.path && router.push(item.path)">{{ item.id }} · {{ item.name }}</a-button></a-list-item></a-list>
+    <p v-else>{{ dependencyReason }}</p>
   </a-modal>
+    <a-modal :visible="!!approveTarget" :width="560" :title="t(approveResult === 'pass' ? 'sections.pass' : 'sections.reject')" :mask-closable="false" @cancel="closeApprove">
+      <a-form :model="{ approveOpinion }" layout="vertical"><a-form-item required :validate-status="approvalError ? 'error' : undefined" :help="approvalError ? t('sections.required') : undefined">
+        <template #label><AppFieldLabel as="label" for="template-approval-opinion" :text="t(approveResult === 'pass' ? 'sections.note' : 'sections.rejectReason')" /></template>
+        <a-textarea v-model="approveOpinion" :textarea-attrs="{id:'template-approval-opinion','aria-required':true,'aria-invalid':approvalError}" :max-length="200" show-word-limit :auto-size="{minRows:4,maxRows:8}" @input="approvalError = false" />
+      </a-form-item></a-form>
+      <template #footer><a-space><a-button class="app-btn-neutral" @click="closeApprove">{{ t('sections.cancel') }}</a-button><a-button type="primary" @click="confirmApprove">{{ t('designSystem.confirm') }}</a-button></a-space></template>
+    </a-modal>
   <ConfirmDialog unsaved :visible="discard" :title="t('templates.leave')" @update:visible="!$event && finishLeave(false)" @confirm="finishLeave(true)" />
     <ConfirmDialog
       class="templates-export-dialog"
@@ -1136,6 +1130,10 @@ onBeforeRouteUpdate(async () => {
 </template>
 
 <style scoped>
+.templates-page :deep(.arco-table-th.arco-table-col-fixed-left) { background:var(--app-table-header); z-index:3; }
+.templates-page :deep(.arco-table-td.arco-table-col-fixed-left) { background:var(--app-surface); z-index:2; }
+.templates-page :deep(.arco-table-tr:hover .arco-table-td.arco-table-col-fixed-left) { background:var(--color-fill-1); }
+
 :global(.template-import-drawer .arco-drawer) { max-width:100vw; }
 :global(.template-import-drawer .arco-drawer-header) { height:56px; flex:none; padding:0 16px; background:var(--app-surface); }
 :global(.template-import-drawer .arco-drawer-title) { font-size:var(--mt-ds-font-title); line-height:var(--mt-ds-line-title); font-weight:var(--mt-ds-weight-title); }

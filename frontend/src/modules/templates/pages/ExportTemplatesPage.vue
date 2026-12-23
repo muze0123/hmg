@@ -16,7 +16,7 @@ import TemplateFieldCatalog from '../components/TemplateFieldCatalog.vue';
 import { currentApiUser, kinds, type Kind } from '../../../shared/api/hmg';
 import {
   canDeleteExportTemplate, canEditExportTemplate, canReviewExportTemplate, canWithdrawExportTemplate,
-  changeExportTemplate, exportTemplateDrafts, loadExportTemplates, type ExportTemplateDraft,
+  copyExportTemplate, changeExportTemplate, exportTemplateDrafts, loadExportTemplates, type ExportTemplateDraft,
 } from '../data/exportTemplateDrafts';
 import { exportTemplateStatuses, type ExportTemplateStatus } from '../data/exportTemplateDocs';
 
@@ -58,7 +58,8 @@ const pageSize = ref(20) /* 2026-12-16 用户裁决：默认 20 条/页 */;
 const filterOpen = ref(false);
 const columnOpen = ref(false);
 const filterKeys = Object.keys(defaultFilters) as FilterKey[];
-const filterChoices = ref(filterKeys.map((key, index) => ({ key, visible: index < 4 })));
+const defaultFilterChoices = filterKeys.map((key, index) => ({ key, visible: index < 5 }));
+const filterChoices = ref(defaultFilterChoices);
 
 const columnWidths = {
   name: 200, wordDocument: 230, kind: 110, regulation: 115, filing: 230, status: 135,
@@ -69,12 +70,12 @@ const columnKeys = Object.keys(columnWidths) as Column[];
 const columnChoices = ref(columnKeys.map((key, index) => ({ key, visible: index < 6, disabled: index < 2 })));
 const label = (key: FilterKey | Column) => key === 'filing' ? t('templates.filling') : t(`templateExport.${key}`);
 const filterItems = computed(() => filterChoices.value.map(item => ({ ...item, label: label(item.key) })));
-const defaultFilterItems = computed(() => filterKeys.map((key, index) => ({ key, label: label(key), visible: index < 4 })));
+const defaultFilterItems = computed(() => defaultFilterChoices.map(item => ({ ...item, label: label(item.key) })));
 const columnItems = computed(() => columnChoices.value.map(item => ({ ...item, label: label(item.key) })));
 const defaultColumnItems = computed(() => columnKeys.map((key, index) => ({ key, label: label(key), visible: index < 6, disabled: index < 2 })));
 const visibleFilters = computed(() => filterChoices.value.filter(item => item.visible && (item.key !== 'regulation' || filters.kind !== 'VEHICLE')).map(item => item.key));
 const visibleColumns = computed(() => columnChoices.value.filter(item => item.visible).map(item => item.key));
-const scrollWidth = computed(() => visibleColumns.value.reduce((sum, key) => sum + columnWidths[key], 155));
+const scrollWidth = computed(() => visibleColumns.value.reduce((sum, key) => sum + columnWidths[key], 200));
 
 watch(() => filters.kind, () => { filters.regulation = undefined; filters.filing = undefined; }, { flush: 'sync' });
 watch(() => filters.regulation, () => { filters.filing = undefined; }, { flush: 'sync' });
@@ -99,9 +100,18 @@ function dateWithin(date: string | null, range?: string[]) {
   return instant >= start && instant < end;
 }
 
+const sortKey = ref<Column>();
+const sortDirection = ref<'ascend' | 'descend'>();
+function sortRows(key: string, direction: string) {
+  const column = visibleColumns.value.find(candidate => candidate === key);
+  const order = direction === 'ascend' || direction === 'descend' ? direction : undefined;
+  sortKey.value = order ? column : undefined;
+  sortDirection.value = column ? order : undefined;
+  current.value = 1;
+}
 const filtered = computed(() => {
   const query = applied.value;
-  return records.value.filter(record =>
+  const rows = records.value.filter(record =>
     (!query.name || record.name.toLocaleLowerCase().includes(query.name))
     && (!query.kind || record.kind === query.kind)
     && (!query.regulation || record.regulation === query.regulation)
@@ -112,6 +122,15 @@ const filtered = computed(() => {
     && dateWithin(record.createdAt, query.createdAt)
     && dateWithin(record.updatedAt, query.updatedAt),
   );
+  if (!sortKey.value || !sortDirection.value) return rows;
+  const key = sortKey.value;
+  const direction = sortDirection.value === 'ascend' ? 1 : -1;
+  return rows.sort((a,b) => {
+    if (key === 'createdAt' || key === 'updatedAt') return direction * ((Date.parse(a[key] || '') || 0) - (Date.parse(b[key] || '') || 0));
+    const left = key === 'status' ? t(`templateExport.states.${a.status}`) : cellText(a,key);
+    const right = key === 'status' ? t(`templateExport.states.${b.status}`) : cellText(b,key);
+    return direction * left.localeCompare(right,locale.value,{numeric:true});
+  });
 });
 const visible = computed(() => filtered.value.slice((current.value - 1) * pageSize.value, current.value * pageSize.value));
 watch(() => filtered.value.length, count => {
@@ -144,6 +163,7 @@ function updateFilters(items: ColumnSettingsItem[]) {
 }
 function updateColumns(items: ColumnSettingsItem[]) {
   columnChoices.value = items.map(({ key, visible, disabled }) => ({ key: key as Column, visible, disabled: Boolean(disabled) }));
+  if (sortKey.value && !visibleColumns.value.includes(sortKey.value)) sortRows('', '');
 }
 
 const dateFormat = computed(() => new Intl.DateTimeFormat(locale.value, { dateStyle: 'short', timeStyle: 'short', hour12: false }));
@@ -155,33 +175,40 @@ function cellText(record: ExportTemplateDraft, key: Column) {
   return record[key] || '—';
 }
 
-type ListAction = 'view' | 'edit' | 'approve' | 'withdraw' | 'delete';
+type ListAction = 'copy' | 'view' | 'edit' | 'approve' | 'withdraw' | 'delete';
 function actions(record: ExportTemplateDraft): ListAction[] {
   const result: ListAction[] = ['view'];
   if (canEditExportTemplate(record)) result.push('edit');
   // 2026-12-17 终版裁决：撤回=提交人专属、审批=审批人专属，两者同一人可共存（不再互斥）。
   if (canWithdrawExportTemplate(record)) result.push('withdraw');
   if (canReviewExportTemplate(record)) result.push('approve');
+  result.push('copy');
   if (canDeleteExportTemplate(record)) result.push('delete');
   return result;
 }
 /** 审批中行把全部业务操作（详情/撤回/审批）直显、仅删除进「更多」，与证书管理同款；其余状态沿用前 2 项直显。 */
 function directActions(record: ExportTemplateDraft): ListAction[] {
-  const acts = actions(record);
-  return record.status === 'REVIEWING' ? acts.filter(action => action !== 'delete') : acts.slice(0, 2);
+  const available = actions(record);
+  return available.length > 3 ? available.slice(0, 2) : available;
 }
 function overflowActions(record: ExportTemplateDraft): ListAction[] {
-  const acts = actions(record);
-  return record.status === 'REVIEWING' ? acts.filter(action => action === 'delete') : acts.slice(2);
+  const available = actions(record);
+  return available.length > 3 ? available.slice(2) : [];
 }
+
 const confirmation = ref<{ action: 'withdraw' | 'delete'; record: ExportTemplateDraft }>();
 const working = ref(false);
-function runAction(action: ListAction, record: ExportTemplateDraft) {
+async function runAction(action: ListAction, record: ExportTemplateDraft) {
+  if (action === 'copy') {
+    try { const copy = await copyExportTemplate(record); await router.push({name:'edit-export-template',params:{draftId:copy.id}}); }
+    catch { Message.error(t('templateExport.actionFailed')); }
+    return;
+  }
   if (action === 'delete' || action === 'withdraw') {
     confirmation.value = { action, record };
     return;
   }
-  const name = { view: 'view-export-template', edit: 'edit-export-template', approve: 'review-export-template' }[action];
+  const name = { view: 'view-export-template', edit: 'edit-export-template', approve: 'view-export-template' }[action];
   void router.push({ name, params: { draftId: record.id } });
 }
 async function confirmAction() {
@@ -275,25 +302,25 @@ async function confirmAction() {
               <template #action><a-button type="text" @click="load">{{ t('connected.retry') }}</a-button></template>
             </a-alert>
             <div class="export-table">
-              <a-table :data="visible" row-key="id" :loading="loading" :pagination="false" :bordered="false" :scroll="{ x: scrollWidth }">
+              <a-table :data="visible" row-key="id" :loading="loading" :pagination="false" :bordered="false" :scroll="{ x: scrollWidth }" @sorter-change="sortRows">
                 <template #columns>
-                  <a-table-column v-for="key in visibleColumns" :key="key" :title="label(key)" :width="columnWidths[key]">
+                  <a-table-column v-for="key in visibleColumns" :key="key" :data-index="key" :title="label(key)" :width="columnWidths[key]" :fixed="key === visibleColumns[0] ? 'left' : undefined" :sortable="{ sortDirections: ['ascend','descend'], sortOrder: sortKey === key ? sortDirection : '', sorter: true }">
                     <template #cell="{ record }">
-                      <router-link v-if="key === 'name'" class="draft-link" :to="{ name: 'view-export-template', params: { draftId: record.id } }">{{ record.name }}</router-link>
+                      <router-link v-if="key === 'name'" class="draft-link export-cell-text" :title="record.name" :to="{ name: 'view-export-template', params: { draftId: record.id } }">{{ record.name }}</router-link>
                       <AppStatusTag v-else-if="key === 'status'" :role="statusRole(record.status.toLowerCase(), 'templates')" :label="t(`templateExport.states.${record.status}`)" />
-                      <span v-else>{{ cellText(record, key) }}</span>
+                      <span v-else class="export-cell-text" :title="cellText(record, key)">{{ cellText(record, key) }}</span>
                     </template>
                   </a-table-column>
-                  <a-table-column :title="t('templateExport.actions')" :width="155" fixed="right">
+                  <a-table-column :title="t('templateExport.actions')" :width="200" fixed="right">
                     <template #cell="{ record }">
                       <div class="row-actions">
                         <a-button v-for="action in directActions(record)" :key="action" type="text" size="mini"
                           :status="action === 'delete' ? 'danger' : 'normal'" @click="runAction(action, record)">{{ t(`templates.${action}`) }}</a-button>
-                        <a-dropdown v-if="overflowActions(record).length" trigger="hover" position="br" content-class="row-more-dropdown"
+                        <a-dropdown v-if="overflowActions(record).length" trigger="hover" position="br" popup-container="body" content-class="row-more-dropdown"
                           @select="action => runAction(action as ListAction, record)">
                           <a-button type="text" size="mini" :aria-label="t('templates.more')" :title="t('templates.more')"><IconMore /></a-button>
                           <template #content>
-                            <a-doption v-for="action in overflowActions(record)" :key="action" :value="action" class="row-more-danger">{{ t(`templates.${action}`) }}</a-doption>
+                            <a-doption v-for="action in overflowActions(record)" :key="action" :value="action"  :class="{ 'row-more-danger': action === 'delete' }">{{ t(`templates.${action}`) }}</a-doption>
                           </template>
                         </a-dropdown>
                       </div>
@@ -325,6 +352,10 @@ async function confirmAction() {
 </template>
 
 <style scoped>
+.export-table :deep(.arco-table-th.arco-table-col-fixed-left) { background:var(--app-table-header); z-index:3; }
+.export-table :deep(.arco-table-td.arco-table-col-fixed-left) { background:var(--app-surface); z-index:2; }
+.export-table :deep(.arco-table-tr:hover .arco-table-td.arco-table-col-fixed-left) { background:var(--color-fill-1); }
+
 .export-tabs { min-width: 0; }
 .guide-trigger { padding-inline: var(--mt-ds-space-2); white-space: nowrap; }
 .export-tabs > :deep(.arco-tabs-nav) {
@@ -342,7 +373,6 @@ async function confirmAction() {
 .export-templates { display: flex; flex-direction: column; gap: var(--mt-ds-space-3); min-width: 0; }
 .export-panel { min-width: 0; padding: var(--mt-ds-space-4); background: var(--mt-ds-surface); border-radius: var(--mt-ds-control-radius); }
 .export-filter :deep(.arco-select-view-input-hidden) { max-inline-size: 0; }
-.app-filter-strip :deep(.app-filter-control .arco-select-view-input::placeholder) { color: var(--color-text-1); }
 .export-list-actions { display: flex; align-items: center; gap: var(--mt-ds-space-2); margin-bottom: var(--mt-ds-space-4); }
 .export-column-settings { margin-inline-start: auto; flex: none; }
 .export-table { min-width: 0; overflow-x: auto; }
@@ -353,7 +383,14 @@ async function confirmAction() {
 :global(.arco-select-option:has(.filing-option) .arco-select-option-content) { flex: 1; min-width: 0; }
 .settings-trigger { display: inline-grid; width: var(--mt-ds-control-height); padding: 0; place-items: center; }
 .export-table :deep(.arco-table-th) { background: var(--app-table-header); }
-.export-table :deep(.arco-table-td) { border-bottom: 1px solid var(--app-divider); }
+.export-table :deep(.arco-table-td) {
+  height: 50px;
+  padding: 0 var(--mt-ds-space-3);
+  border-bottom: 1px solid var(--app-divider);
+}
+.export-table :deep(.arco-table-td .arco-table-cell) { padding: 0; }
+.export-cell-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-actions { display: flex; align-items: center; white-space: nowrap; }
 .draft-link { color: var(--mt-ds-text); text-decoration: none; }
 .draft-link:hover, .draft-link:focus-visible { color: var(--app-color-primary); }
 </style>

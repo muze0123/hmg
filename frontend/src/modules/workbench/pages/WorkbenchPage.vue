@@ -9,7 +9,7 @@ import AppListToolbar from '../../../design/components/AppListToolbar.vue';
 import WorkbenchChart from '../components/WorkbenchChart.vue';
 import { donut, bars, type ChartPalette } from '../data/charts';
 import { useI18n } from 'vue-i18n';
-import { projects, tasks, audits, materials, groups, workRows, workRowActions, withdrawWorkTask, activities, STATUS_CODES, WORK_TASK_TYPES, WORK_TYPE_KEYS, ACTIVITY_MODULE_KEYS, type WorkRow, type WorkTaskKind, type WorkAction } from '../data/workbench';
+import { taskMetrics, sectionMetrics, subtaskMetrics, materials, groups, workRows, workRowActions, withdrawWorkTask, activities, STATUS_CODES, WORK_TASK_TYPES, WORK_TYPE_KEYS, ACTIVITY_MODULE_KEYS, type Metric, type WorkRow, type WorkTaskKind, type WorkAction } from '../data/workbench';
 import { childDisplayStatus } from '../../projects/data/suspension';
 import AppStatusTag from '../../../design/components/AppStatusTag.vue';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
@@ -23,7 +23,7 @@ onMounted(()=>{ observer=new MutationObserver(()=>themeVersion.value++); observe
 onBeforeUnmount(()=>observer?.disconnect());
 const palette = computed(()=>{ void themeVersion.value; const read=(key:string)=>{ const probe=document.createElement('span'); probe.style.color=`var(${key})`; document.body.append(probe); const color=getComputedStyle(probe).color; probe.remove(); return color; }; return {text:read('--app-text-primary'),muted:read('--app-text-secondary'),surface:read('--app-surface-container'),track:read('--app-fill-1'),border:read('--app-divider'),primary:read('--app-color-primary'),success:read('--app-color-success'),danger:read('--app-color-danger'),warning:read('--app-color-warning'),neutral:read('--app-text-muted'),accent:read('--chart-series-4')} as ChartPalette; });
 const label=(code:string)=>isTaskStatus(code) ? t(`taskStatus.${code}`) : t(`wb.${code}`);
-const chartSummary=(rows: typeof projects.value)=>rows.map(r=>`${label(r.code)} ${r.value}`).join(', ');
+const chartSummary=(rows: Metric[])=>rows.map(r=>`${label(r.code)} ${r.value}`).join(', ');
 const materialOption = computed(() => {
   const values = materials.flatMap(row => [row.ready, row.pass]);
   const names = materials.flatMap(row => [ `${label(row.code)} / ${label('ready')}`, `${label(row.code)} / ${label('pass')}` ]);
@@ -92,16 +92,16 @@ watch(filtered, () => { page.value = 1; });
   <main class="workbench" :aria-label="t('wb.title')">
     
     <section class="summary" :aria-label="t('wb.projects')">
-      <div class="summary-total"><div class="total-copy"><span>{{ t('wb.projects') }}</span><strong>{{ projects.reduce((sum, row) => sum + row.value, 0) }}</strong><span>{{ t('wb.completion') }} <b>{{ formatPercentage((projects.find(row => row.code === 'completed')?.value || 0) / (projects.reduce((sum, row) => sum + row.value, 0) || 1) * 100) }}</b></span></div><div class="total-distribution"><div class="stack"><span v-for="item in projects" :key="item.code" :style="{flex:item.value,background:palette[item.tone as keyof ChartPalette]}" :title="`${label(item.code)} ${item.value}`"/></div><div class="stack-labels"><span v-for="item in projects" :key="item.code">{{ label(item.code) }} <b>{{ item.value }}</b></span></div></div></div>
-      <div v-for="item in projects" :key="item.code" class="summary-stat" :style="{borderTopColor:palette[item.tone as keyof ChartPalette]}"><span>{{ label(item.code) }}</span><strong>{{ item.value }}</strong></div>
+      <div class="summary-total"><div class="total-copy"><span>{{ t('wb.projects') }}</span><strong>{{ taskMetrics.reduce((sum, row) => sum + row.value, 0) }}</strong><span>{{ t('wb.completion') }} <b>{{ formatPercentage((taskMetrics.find(row => row.code === 'completed')?.value || 0) / (taskMetrics.reduce((sum, row) => sum + row.value, 0) || 1) * 100) }}</b></span></div><div class="total-distribution"><div class="stack"><span v-for="item in taskMetrics" :key="item.code" :style="{flex:item.value,background:palette[item.tone as keyof ChartPalette]}" :title="`${label(item.code)} ${item.value}`"/></div><div class="stack-labels"><span v-for="item in taskMetrics" :key="item.code">{{ label(item.code) }} <b>{{ item.value }}</b></span></div></div></div>
+      <div v-for="item in taskMetrics" :key="item.code" class="summary-stat" :style="{borderTopColor:palette[item.tone as keyof ChartPalette]}"><span>{{ label(item.code) }}</span><strong>{{ item.value }}</strong></div>
     </section>
     <!-- 快捷入口已按 2026-12-16 用户裁决移除。 -->
     <div class="analytics">
-      <section class="panel project-chart"><h2>{{ t('wb.distribution') }}</h2><WorkbenchChart :option="donut(projects,label,t('wb.total'),palette)" :summary="chartSummary(projects)"/></section>
+      <section class="panel project-chart"><h2>{{ t('wb.distribution') }}</h2><WorkbenchChart :option="donut(taskMetrics,label,t('wb.total'),palette)" :summary="chartSummary(taskMetrics)"/></section>
       <section class="panel material-panel"><h2>{{ t('wb.materials') }}</h2><div class="material-comparison"><div class="material-labels"><div v-for="item in materials" :key="item.code" class="material-label-group"><span class="material-category">{{ label(item.code) }}</span><div class="material-metric-labels"><span>{{ label('ready') }}</span><span>{{ label('pass') }}</span></div></div></div><WorkbenchChart :option="materialOption" :summary="materials.map(r=>`${label(r.code)} ${label('ready')} ${formatPercentage(r.ready)}, ${label('pass')} ${formatPercentage(r.pass)}`).join('; ')"/></div></section>
-      <section class="panel"><h2>{{ t('wb.tasks') }}</h2><WorkbenchChart :option="donut(tasks,label,t('wb.total'),palette)" :summary="chartSummary(tasks)"/></section>
+      <section class="panel"><h2>{{ t('wb.tasks') }}</h2><WorkbenchChart :option="donut(sectionMetrics,label,t('wb.total'),palette)" :summary="chartSummary(sectionMetrics)"/></section>
       <section v-for="group in groups.slice(0,2)" :key="group.code" class="panel"><h2>{{ label(group.code) }}</h2><WorkbenchChart :option="bars(group.rows,label,palette,t('wb.items'))" :summary="chartSummary(group.rows)"/></section>
-      <section class="panel"><h2>{{ t('wb.audits') }}</h2><WorkbenchChart :option="donut(audits,label,t('wb.total'),palette)" :summary="chartSummary(audits)"/></section>
+      <section class="panel"><h2>{{ t('wb.audits') }}</h2><WorkbenchChart :option="donut(subtaskMetrics,label,t('wb.total'),palette)" :summary="chartSummary(subtaskMetrics)"/></section>
       <section class="panel"><h2>{{ t('wb.regions') }}</h2><WorkbenchChart :option="bars(groups[2]!.rows,label,palette,t('wb.regulationsUnit'))" :summary="chartSummary(groups[2]!.rows)"/></section>
       <section class="panel"><h2>{{ t('wb.certificates') }}</h2><div class="certificates"><div v-for="kind in ['vehicle','part']" :key="kind"><h3>{{ label(kind) }}</h3><a-empty :description="t('wb.noCertificate')" /></div></div></section>
     </div>

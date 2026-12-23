@@ -1,5 +1,6 @@
+import { reactive } from 'vue';
 export interface ArchiveProject { id: string; name: string; count: number }
-export interface Deliverable { id: string; projectId: string; name: string; date: string; owner: string }
+export interface Deliverable { id: string; projectId: string; name: string; date: string; owner: string; content?: string }
 /** 项目定义只保留身份字段；交付物数量由 deliverables 派生，避免手写 count 与真实记录集不同步。 */
 const projectDefinitions = [
   { id: 'P-2026-018', name: '某车型网络安全项目', sampleCount: 12 },
@@ -28,13 +29,13 @@ const samples = [
  ['评审补充记录.pdf', '2026-06-22', '刘洋'],
  ['验收补充记录.pdf', '2026-06-29', '周凯'],
 ];
-export const deliverables: Deliverable[] = projectDefinitions.flatMap(project =>
+export const deliverables = reactive<Deliverable[]>(projectDefinitions.flatMap(project =>
   samples.slice(0, project.sampleCount).map((row, index) => ({
     id: `${project.id}-${index}`, projectId: project.id, name: row[0]!, date: row[1]!, owner: row[2]!,
   })),
-);
-export const archiveProjects: ArchiveProject[] = projectDefinitions.map(project => ({
+));
+export const archiveProjects = reactive<ArchiveProject[]>(projectDefinitions.map(project => ({
   id: project.id,
   name: project.name,
   count: deliverables.filter(row => row.projectId === project.id).length,
-}));
+})));

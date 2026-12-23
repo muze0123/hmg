@@ -88,7 +88,8 @@
         "--app-tag-color-purple-bg": "#F1E8FF",
         "--app-tag-color-teal-bg": "#E2F6F7",
         "--app-tag-selected-ring": "#4C7DF5",
-        "--app-tag-selected-halo": "#E6EDFF"
+        "--app-tag-selected-halo": "#E6EDFF",
+        "--app-sticky-shadow": "0 4px 12px rgba(0, 0, 0, .08)"
       }
     },
     {

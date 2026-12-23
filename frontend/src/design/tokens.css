@@ -85,6 +85,7 @@ body {
   --app-tag-color-teal-bg: #E2F6F7;
   --app-tag-selected-ring: #4C7DF5;
   --app-tag-selected-halo: #E6EDFF;
+  --app-sticky-shadow: 0 4px 12px rgba(0, 0, 0, .08);
 }
 
 body[arco-theme='dark'], html body[arco-theme='dark'] {

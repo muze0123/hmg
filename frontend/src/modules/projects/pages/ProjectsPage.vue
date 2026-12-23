@@ -59,7 +59,7 @@ function executeTask(record: Project, edit = false) {
 /* 状态驱动的操作：详情恒显；待处理显示执行；待提交与已驳回显示编辑（已驳回返工后重新提交）。
    审批中按**身份共存**判定（2026-12-17 用户裁决）：负责人（提交人）可撤回、审批人可审批，
    两者不互斥——当前用户同时具备两种身份时【撤回】【审批】同显。
-   已撤回仅详情（2026-12-16 用户裁决：主任务撤回后不允许继续执行任务）；
+   已撤回的下级仅详情（2026-12-21 终版）；主任务自身已撤回仅负责人可【编辑】重提，重提后全部关联分项与子任务进入审批中重新走审批；
    新建及复制入口暂时注释，相关处理及抽屉保留以便恢复。
    分项类型任务按派生状态（recordStatus）派发操作。 */
 function rowActions(record: Project): { key: string; label: string; onClick: () => void }[] {
@@ -73,6 +73,8 @@ function rowActions(record: Project): { key: string; label: string; onClick: () 
   if (status === 'submitting') actions.push({ key: 'edit', label: t('projects.edit'), onClick: () => executeTask(record, true) });
   // 已驳回：审批驳回后需返工（2026-12-17 用户裁决：已驳回也属于待处理），编辑复用执行抽屉回显并重新提交。
   if (status === 'rejected') actions.push({ key: 'edit', label: t('projects.edit'), onClick: () => executeTask(record, true) });
+  // 主任务已撤回是负责人可编辑重提的唯一例外；其下级仍为只读闩锁。
+  if (status === 'withdrawn' && record.owner === user) actions.push({ key: 'edit', label: t('projects.edit'), onClick: () => executeTask(record, true) });
   if (status === 'reviewing') {
     if (record.owner === user) actions.push({ key: 'withdraw', label: t('taskWithdrawal.action'), onClick: () => requestWithdrawal(record) });
     if (record.reviewer === user) actions.push({ key: 'review', label: t('projectApproval.review'), onClick: () => router.push({ path: `/projects/${record.id}`, query: { action: 'review' } }) });
@@ -147,7 +149,7 @@ function vehicleOptions(key: FilterKey): string[] {
   return Array.from(new Set(projects.value.map((p) => String((p as unknown as Record<string, unknown>)[key] ?? '')).filter(Boolean))).sort();
 }
 function filterOptions(key: FilterKey): readonly string[] {
-  if (key === 'type') return TASK_CODES;
+  if (key === 'type') return ['vehicle', 'technical', 'testing', 'report', 'certificate'];
   if (key === 'priority') return PRIORITY_CODES;
   if (key === 'status') return STATUS_CODES;
   if (key === 'owner' || key === 'creator' || key === 'updater') return PERSON_OPTIONS.value;
@@ -255,13 +257,13 @@ function matchesRelationship(record: Project, tab: RelationshipTab): boolean {
   const user = MOCK_CURRENT_USER.name;
   if (tab === 'pending') {
     const status = recordStatus(record);
-    // 待我处理（2026-12-17 用户裁决，含当日补充「已驳回也需去处理」）：三类——
+    // 待我处理（2026-12-21 终版）：四类——
     // ① 待处理：当前用户为负责人，去【执行】；
-    // ② 已驳回：当前用户为负责人，驳回后返工，去【编辑】重新提交；
-    // ③ 审批中：当前用户为审批人，去【审批】。
-    // 待提交（草稿）、审批中仅负责人（可撤回）、进行中及终态（已完成/已撤回/已作废）不纳入待办。
-    if (status === 'pending') return record.owner === user;
-    if (status === 'rejected') return record.owner === user;
+    // ② 待提交：当前用户为负责人，草稿尚未提交，去【编辑】继续提交；
+    // ③ 已驳回：当前用户为负责人，驳回后返工，去【编辑】重新提交；
+    // ④ 审批中：当前用户为审批人，去【审批】。
+    // 审批中仅负责人（可撤回）、进行中及终态（已完成/已撤回/已作废）不纳入待办。
+    if (status === 'pending' || status === 'submitting' || status === 'rejected') return record.owner === user;
     if (status === 'reviewing') return record.reviewer === user;
     return false;
   }

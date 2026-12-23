@@ -547,7 +547,13 @@ function confirmDelete() {
 /* 调色板弹层：常用颜色区排到最近使用颜色上方（2026-12-16 用户裁决）。
    Arco 面板固定按 history → preset 渲染，这里用 order 重排（弹层 teleport 到 body，
    依赖 triggerProps.contentClass 挂的 tags-picker-panel 类名命中）。 */
-:global(.tags-picker-panel .arco-color-picker-panel-colors) { display: flex; flex-direction: column; }
+:global(.tags-picker-panel .arco-color-picker-panel-colors) { display: flex; flex-direction: column; gap: 16px; }
+:global(.tags-picker-panel .arco-color-picker-panel-colors .arco-color-picker-colors-section) { margin-top: 0; }
+:global(.tags-picker-panel .arco-color-picker-panel-colors .arco-color-picker-colors-list) { gap: 8px; margin: 0; }
+:global(.tags-picker-panel .arco-color-picker-panel-colors .arco-color-picker-color-block) { margin: 0; }
+:global(.tags-picker-panel .arco-color-picker-control-wrapper) { gap: 12px; }
+:global(.tags-picker-panel .arco-color-picker-input-wrapper) { gap: 12px; }
+:global(.tags-picker-panel .arco-color-picker-input-wrapper .arco-color-picker-group-wrapper) { min-width: 0; margin-left: 0; }
 :global(.tags-picker-panel .arco-color-picker-colors-section:first-child) { order: 2; }
 :global(.tags-picker-panel .arco-color-picker-colors-section:last-child) { order: 1; }
 /* 内容白卡：16px 内边距 / 2px 圆角；底部操作栏右对齐 */

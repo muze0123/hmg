@@ -1,4 +1,4 @@
-import { executionTransaction, snapshotReferences, pendingDependencies, requireDependencies, requireWritablePrevious, startExecutionRound, invalidateDependents, registerDependencyProvider, type DependencyRecord } from '../../../shared/executionDependencies';
+import { appendReview, executionTransaction, snapshotReferences, pendingDependencies, requireDependencies, requireWritablePrevious, startExecutionRound, invalidateDependents, registerDependencyProvider, type DependencyRecord } from '../../../shared/executionDependencies';
 import { childLocked, requireTaskAvailable } from '../../projects/data/suspension';
 import { projects, MOCK_CURRENT_USER, syncProjectApproval, type Project, type SubTask, type TaskHistoryEvent } from '../../projects/data/projects';
 import { templateRecords, type TemplateRecord } from '../../templates/data/templates';
@@ -18,7 +18,7 @@ export function createVehicleTask(project: Project, child: SubTask, template: Te
   const snapshot = snapshotReferences(template, templateRecords.value);
   const record: Vehicle = {
     id: `${project.id}-vehicle`, projectId: project.id, name: project.name, priority: project.priority,
-    status: child.status, createdAt: project.createdAt, start: project.updatedAt.slice(0, 10), end: child.target,
+    status: child.status, sectionExecutionSubmitted: !['pending', 'submitting'].includes(child.status), createdAt: project.createdAt, start: project.updatedAt.slice(0, 10), end: child.target,
     actual: '', brand: project.brand, series: project.series, model: project.model,
     region: snapshot.region, country: snapshot.country, type: snapshot.vehicleType,
     template: snapshot.id, version: snapshot.version, templateSnapshot: snapshot,
@@ -31,15 +31,34 @@ export function createVehicleTask(project: Project, child: SubTask, template: Te
     })),
   };
   ensureCollaboration(record);
+  if (!record.sectionExecutionSubmitted) for (const group of record.assignments || []) group.owner = '';
   return record;
 }
 
 function syncVehicleSection(next: Vehicle) {
+  const parent = projects.value.find(project => project.id === next.projectId);
+  if (parent && !items.some(section => section.project === parent.id && section.type === 'vehicle')) {
+    items.push({ id: `${parent.id}-vehicle-section`, project: parent.id, type: 'vehicle', name: parent.name,
+      law: '', priority: parent.priority, status: 'pending', creator: parent.creator, handledBy: [], ccUsers: [],
+      entries: [], executionSubmitted: false, executor: parent.subTasks.find(task => task.code === 'vehicle')?.executor || '',
+      reviewer: next.reviewer, createdAt: next.createdAt || parent.createdAt, start: next.start, end: next.end,
+      executedAt: '', reviewedAt: '', actual: '' });
+  }
   for (const section of items.filter(section => section.project === next.projectId && section.type === 'vehicle')) {
+    if (next.sectionExecutionSubmitted === false) {
+      section.status = next.sectionDraft ? 'submitting' : 'pending';
+      section.executionSubmitted = false;
+      section.tagOwners = Object.fromEntries((next.assignments || []).map(group => [group.tag, group.owner]));
+      continue;
+    }
+    if (next.sectionExecutionSubmitted === true) {
+      section.executionSubmitted = true;
+      section.tagOwners = Object.fromEntries((next.assignments || []).map(group => [group.tag, group.owner]));
+    }
     // Filling drafts do not put the owning section into a draft state.
     section.status = next.status === 'submitting' ? 'active' : next.status;
     section.returnedFromReview = next.status === 'active' && next.returnedFromReview === true;
-    section.executedAt = next.executedAt || '';
+    section.executedAt = next.sectionExecutedAt || next.executedAt || '';
     section.reviewedAt = next.reviewedAt || '';
     section.actual = next.actual;
   }
@@ -57,9 +76,11 @@ for (const record of vehicleRecords.value) {
 
 export function syncConfiguredVehicles() {
   for (const project of projects.value) {
+    if (['pending', 'submitting'].includes(project.status)) continue;
     const child = project.subTasks.find(task => task.code === 'vehicle');
     if (!child || vehicleRecords.value.some(record => record.projectId === project.id)) continue;
-    const template = templateRecords.value.find(record => record.id === child.template && record.type === 'vehicle' && record.status === 'completed');
+    // 停用模版不阻断既有任务（记录已存在时跳过）；仅新增绑定时排除停用模版。
+    const template = templateRecords.value.find(record => record.id === child.template && record.type === 'vehicle' && record.status === 'completed' && !record.disabled);
     if (!vehicleTemplateValid(template)) continue;
     const record = createVehicleTask(project, child, template);
     // Authored fixtures follow the same template schema; dates come from their task events.
@@ -73,10 +94,10 @@ export function syncConfiguredVehicles() {
     record.executedAt = submitted ? reviewEvent?.time || '' : '';
     record.reviewedAt = ['completed', 'rejected'].includes(child.status) ? decision?.time || '' : '';
     record.actual = child.status === 'completed' ? record.reviewedAt.slice(0, 10) : '';
-    if (decision && ['completed', 'rejected'].includes(child.status)) record.reviews = [{
+    if (decision && ['completed', 'rejected'].includes(child.status)) appendReview(record, {
       opinion: decision.comment || (child.status === 'completed' ? '车型配置核对通过' : '请核对外廓尺寸与车辆配置说明'),
       result: child.status, time: decision.time,
-    }];
+    });
     for (const entry of record.entries) {
       if (!submitted && child.status !== 'active' && child.status !== 'submitting') continue;
       if (entry.format === 'text') entry.values = [entry.id?.endsWith('-market') ? template.region === 'northAmerica' ? '北美' : '国内' : project.model];
@@ -87,7 +108,7 @@ export function syncConfiguredVehicles() {
       if (entry.format === 'rich') entry.values = [`**${project.model}** 车辆配置已按产品参数表核对。`];
     }
     if (record.assignments) for (const group of record.assignments) {
-      group.owner = group.tag === 'TAG-PROJECT' ? '李四' : child.executor;
+      group.owner = record.sectionExecutionSubmitted ? group.tag === 'TAG-PROJECT' ? '李四' : child.executor : '';
       if (child.status === 'active' && group.tag === 'TAG-PROJECT') group.status = 'submitted';
     }
     try { saveVehicle(record); } catch { vehicleRecords.value.unshift(record); }
@@ -118,7 +139,10 @@ export function commitVehicleTask(next: Vehicle, action: TaskHistoryEvent['actio
   });
 }
 function commitVehicleTaskInternal(next: Vehicle, action: TaskHistoryEvent['action'], opinion = '') {
+  if (next.sectionExecutionSubmitted === false) throw new Error('Vehicle section must be submitted before filling');
   requireWritablePrevious(vehicleRecords.value.find(row => row.id === next.id), next);
+  // 落库前再次校验上游引用依赖：来源未「已完成」时禁止填写、提交与审批（2026-12-17 轮次规则）。
+  requireDependencies(next);
   if(action==='reject' || action==='withdraw')reopenCollaboration(next,action==='reject'?opinion:'',action==='reject');
   requireTaskAvailable(next.projectId || '', next.status);
   const parent = projects.value.find(project => project.id === next.projectId);

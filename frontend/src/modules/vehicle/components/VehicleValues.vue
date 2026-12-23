@@ -12,7 +12,7 @@ import { tagRecords, tagOwnerName, DEFAULT_TAG_COLOR, normalizeTagColor } from '
 import { tagChipColors } from '../../tags/data/tagColor';
 import { assignmentIsMine, collaborationReady } from '../data/collaboration';
 import type { Entry, Vehicle, FillingAssignment } from '../data/vehicle';
-const props = withDefaults(defineProps<{ readonly: boolean; manager: boolean; actor: string; actorId?: string; fillingMode?: boolean; showParts?: boolean; alwaysShowParts?: boolean; tableLabel?: string; lockedEntryIds?: readonly string[]; positiveEntryId?: string; positiveMessage?: string }>(), { showParts: false, actorId: '' });
+const props = withDefaults(defineProps<{ readonly: boolean; manager: boolean; actor: string; actorId?: string; fillingMode?: boolean; displayStatus?: string; showParts?: boolean; alwaysShowParts?: boolean; tableLabel?: string; lockedEntryIds?: readonly string[]; positiveEntryId?: string; positiveMessage?: string }>(), { showParts: false, actorId: '' });
 const task = defineModel<Vehicle>({ required: true });
 const emit = defineEmits<{ change: []; save: [done: (success: boolean) => void, review: boolean] }>();
 const { t, locale } = useI18n();
@@ -35,6 +35,7 @@ const notice = computed(() => {
   return '';
 });
 function groupState(group: FillingAssignment) {
+  if (props.displayStatus === 'rejected') return 'returned';
   if (group.status === 'submitted') return 'submitted';
   return group.status === 'filling' || task.value.entries.some(entry => entry.tag === group.tag && entry.format !== 'ordered' && entry.values.some((_,row) => hasValue(entry,row))) ? 'filling' : 'pending';
 }

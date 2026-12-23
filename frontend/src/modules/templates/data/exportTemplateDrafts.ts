@@ -17,7 +17,7 @@ export interface ExportTemplateDraft extends Omit<ExportTemplateDocument, 'versi
 export const exportTemplatesConnected = import.meta.env.VITE_HMG_API_ENABLED === 'true';
 const localAccount = MOCK_CURRENT_USER.name;
 const localReviewers = ['李伟', '王芳', '赵磊'];
-export const exportTemplateActor = computed(() => exportTemplatesConnected ? currentApiUser.value : localAccount);
+export const exportTemplateActor = computed(() => exportTemplatesConnected ? currentApiUser.value : MOCK_CURRENT_USER.name);
 export type ExportTemplateAction = 'withdraw' | 'approve' | 'reject' | 'delete';
 
 export function exportTemplateRegulation(kind: Kind, regulation?: string | null) {
@@ -26,7 +26,7 @@ export function exportTemplateRegulation(kind: Kind, regulation?: string | null)
 
 export function fromExportTemplateDocument(record: ExportTemplateDocument): ExportTemplateDraft {
   const { versionId, ...rest } = record;
-  return { ...rest, versionKey: versionId, regulation: exportTemplateRegulation(record.kind, record.regulation) };
+  return { ...rest, submitter: [...record.history].reverse().find(event => event.action === 'submit')?.actor ?? record.createdBy, versionKey: versionId, regulation: exportTemplateRegulation(record.kind, record.regulation) };
 }
 
 const presetSources = [
@@ -39,6 +39,9 @@ const presetSources = [
   ['CERTIFICATE', 'TPL-5-5', '零部件证书归档模版', 'REJECTED', localAccount, '李伟'],
   ['VEHICLE', 'TPL-1-1', '乘用车配置汇总表', 'WITHDRAWN', localAccount, '赵磊'],
   ['CERTIFICATE', fixtureRegulationTemplateId('certificate', 'GB-2024-001'), '证书任务认证范围导出模版', 'COMPLETED', localAccount, '李伟'],
+  ['VEHICLE', 'TPL-1-3', '乘用车量产配置参数导出模版', 'COMPLETED', localAccount, '李伟'],
+  ['VEHICLE', 'TPL-1-7', '乘用车变更配置参数导出模版', 'COMPLETED', localAccount, '王芳'],
+  ['VEHICLE', 'TPL-1-3', '车型配置归档汇总导出模版', 'COMPLETED', localAccount, '赵磊'],
 ] as const satisfies readonly (readonly [Kind, string, string, ExportTemplateStatus, string, string | null])[];
 
 const presets = presetSources.flatMap<ExportTemplateDraft>(([kind, id, name, status, createdBy, reviewer], index) => {
@@ -63,6 +66,7 @@ const presets = presetSources.flatMap<ExportTemplateDraft>(([kind, id, name, sta
     name,
     status,
     reviewer,
+    submitter: createdBy,
     opinion,
     createdBy,
     updatedBy,
@@ -113,7 +117,7 @@ export function canReviewExportTemplate(record: ExportTemplateDraft) {
 }
 
 export function canWithdrawExportTemplate(record: ExportTemplateDraft) {
-  return record.status === 'REVIEWING' && record.createdBy === exportTemplateActor.value;
+  return record.status === 'REVIEWING' && (record.submitter ?? [...record.history].reverse().find(event => event.action === 'submit')?.actor ?? record.createdBy) === exportTemplateActor.value;
 }
 
 export function canDeleteExportTemplate(record: ExportTemplateDraft) {
@@ -179,4 +183,25 @@ export async function exportTemplateFile(record: ExportTemplateDraft): Promise<F
   zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
   zip.file('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${record.markers?.[0] ?? ''}</w:t></w:r></w:p></w:body></w:document>`);
   return new File([await zip.generateAsync({ type: 'blob' })], record.fileName, { type: mime });
+}
+
+/** A copy is an independent draft with its own identity and approval history. */
+export async function copyExportTemplate(source: ExportTemplateDraft) {
+  if (exportTemplatesConnected) {
+    const form = new FormData();
+    form.set('name', `${Array.from(source.name).slice(0,95).join('')}（副本${Date.now()}）`);
+    form.set('versionId', source.versionKey);
+    form.set('submit', 'false');
+    if (source.reviewer) form.set('reviewer', source.reviewer);
+    const file = await exportTemplateFile(source);
+    if (file) form.set('document', file);
+    const copy = fromExportTemplateDocument(await request<ExportTemplateDocument>('/export-templates', form, 'POST'));
+    await upsertExportTemplate(copy);
+    return copy;
+  }
+  const actor = exportTemplateActor.value;
+  const now = new Date().toISOString();
+  const copied: ExportTemplateDraft = { ...toRaw(source), id: crypto.randomUUID(), name: `${Array.from(source.name).slice(0,95).join('')}（副本${Date.now()}）`, status: 'DRAFT', submitter: actor, createdBy: actor, updatedBy: actor, createdAt: now, updatedAt: now, opinion: null, history: [{action:'draft',actor,time:now}] };
+  await upsertExportTemplate(copied);
+  return copied;
 }

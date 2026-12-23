@@ -23,7 +23,7 @@ public class TemplateService {
  }
  public View get(String id, Actor actor) { return view(load(id,actor)); }
  private View view(TemplateVersion row) {
-  try { return new View(row.id,row.published,json.readValue(row.schemaJson,TemplateSchema.class),row.disabled); }
+  try { return new View(row.id,row.published,json.readValue(row.schemaJson,TemplateSchema.class),false); }
   catch (JsonProcessingException e) { throw new IllegalStateException(e); }
  }
  private void authorizeWrite() {
@@ -42,7 +42,7 @@ public class TemplateService {
   authorizeWrite(); var row=locked(id,actor); for (var reference : view(row).schema().referenceVersions().entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) bind(reference.getValue(),reference.getKey(),view(row).schema().regulationId(),actor); row.published=true; return view(repository.saveAndFlush(row));
  }
  @Transactional public TemplateSchema bind(String id, TaskTree.Kind kind, String regulation, Actor actor) {
-  var row=locked(id,actor); TaskTree.require(!row.disabled,"Template version is disabled"); TaskTree.require(row.published,"Template version must be published"); var schema=view(row).schema();
+  var row=locked(id,actor); TaskTree.require(row.published,"Template version must be published"); var schema=view(row).schema();
   TaskTree.require(schema.kind()==kind,"Template kind does not match task");
   if (kind != TaskTree.Kind.VEHICLE) TaskTree.require(Objects.equals(schema.regulationId(),regulation),"Template regulation does not match task");
   return schema;
@@ -50,14 +50,9 @@ public class TemplateService {
  private TemplateVersion locked(String id, Actor actor) {
   return repository.lockByIdAndTenantId(id,actor.tenant()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
  }
- @Transactional public View availability(String id, boolean enabled, Actor actor) {
-  authorizeWrite(); var row=locked(id,actor);
-  TaskTree.require(row.published,"Only approved template versions can be disabled or enabled");
-  row.disabled=!enabled; return view(repository.saveAndFlush(row));
- }
  @Transactional public void delete(String id, Actor actor) {
   authorizeWrite(); var row=locked(id,actor);
-  TaskTree.require(!row.published,"Approved versions cannot be deleted; disable them instead");
+  TaskTree.require(!row.published,"Approved versions cannot be deleted");
   var versions=repository.findByTenantIdOrderByTemplateIdAscRevisionAsc(actor.tenant());
   TaskTree.require(versions.stream().noneMatch(other -> view(other).schema().referenceVersions().containsValue(id)),"Template version is referenced");
   TaskTree.require(versions.stream().noneMatch(other -> !other.id.equals(id) && other.templateId.equals(row.templateId)),"Template has version history");

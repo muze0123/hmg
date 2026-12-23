@@ -74,16 +74,16 @@ class TemplateVersionApiTest {
         assertThat(task.at("/task/root/children/0/children/0/templateSnapshot/revision").asText()).isEqualTo("1");
         postBody(prefix+sub+"/actions/submit",Map.of("version",task.get("version").asLong())).andExpect(status().isOk());
     }
-    @Test void availabilityAndDeletionRespectApprovedBindings() throws Exception {
+    @Test void removedAvailabilityAndDeletionRespectApprovedBindings() throws Exception {
         String key=UUID.randomUUID().toString();
         String source=version(key,"1",0).get("id").asText();
         postBody("/api/v1/template-versions/"+source+"/publish",Map.of()).andExpect(status().isOk());
         var target=new java.util.HashMap<>(definition(key+"-testing","1",0));
         target.put("kind","TESTING"); target.put("referenceVersions",Map.of("TECHNICAL",source));
         String targetId=result(postBody("/api/v1/template-versions",target).andExpect(status().isCreated())).get("id").asText();
-        postBody("/api/v1/template-versions/"+source+"/availability",Map.of("enabled",false)).andExpect(status().isOk()).andExpect(jsonPath("$.disabled").value(true));
-        postBody("/api/v1/template-versions/"+targetId+"/publish",Map.of()).andExpect(status().isConflict());
-        postBody("/api/v1/template-versions/"+source+"/availability",Map.of("enabled",true)).andExpect(status().isOk());
+        postBody("/api/v1/template-versions/"+source+"/availability",Map.of("enabled",false)).andExpect(status().isNotFound());
+        
+        postBody("/api/v1/template-versions/"+source+"/availability",Map.of("enabled",true)).andExpect(status().isNotFound());
         postBody("/api/v1/template-versions/"+targetId+"/publish",Map.of()).andExpect(status().isOk());
         mvc.perform(delete("/api/v1/template-versions/"+source).header("Authorization",auth("a.executor"))).andExpect(status().isConflict());
         String draft=version(UUID.randomUUID().toString(),"1",0).get("id").asText();

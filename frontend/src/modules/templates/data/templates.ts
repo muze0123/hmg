@@ -240,10 +240,13 @@ export const templateRecords = ref<TemplateRecord[]>(types.flatMap((type, index)
     const refNumber = n >= 4 ? 7 : 3;
     const regulationValue = (['testing', 'report', 'certificate'] as string[]).includes(type)
       ? TEMPLATE_REGULATIONS[(refNumber - 1) % TEMPLATE_REGULATIONS.length]!
+      : type === 'vehicle' ? '' // 车型配置无「法规编号」字段（2026-12-22 裁决：列表 + 新增/编辑/详情全部去掉）
       : TEMPLATE_REGULATIONS[n % TEMPLATE_REGULATIONS.length]!;
-    const scope = REGULATION_REGION_COUNTRY_MAP[regulationValue] || { region: TEMPLATE_REGION_CODES[0], country: TEMPLATE_REGION_COUNTRY_MAP[TEMPLATE_REGION_CODES[0]]![0]! };
-    const region = scope.region;
-    const country = scope.country;
+    const scope = type === 'vehicle'
+      ? undefined
+      : REGULATION_REGION_COUNTRY_MAP[regulationValue] || { region: TEMPLATE_REGION_CODES[0], country: TEMPLATE_REGION_COUNTRY_MAP[TEMPLATE_REGION_CODES[0]]![0]! };
+    const region = scope ? scope.region : TEMPLATE_REGION_CODES[n % TEMPLATE_REGION_CODES.length]!;
+    const country = scope ? scope.country : TEMPLATE_REGION_COUNTRY_MAP[region]![0]!;
     /**
      * 模版级引用（2026-11-23 引入；2026-12-16 用户裁决改法）：testing/report/certificate
      * 的引用字段仍指向 completed 模版，但法规编号恢复手选，不再由 refTechnical 派生。

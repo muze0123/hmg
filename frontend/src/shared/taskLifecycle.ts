@@ -3,7 +3,7 @@ export const TASK_STATUSES = ['pending', 'submitting', 'active', 'reviewing', 'c
 export type TaskStatus = typeof TASK_STATUSES[number];
 /** Main task filters share the approved lifecycle order. */
 export const MAIN_TASK_STATUSES = TASK_STATUSES;
-export const EDITABLE_TASK_STATUSES: readonly TaskStatus[] = ['pending', 'submitting', 'active', 'rejected', 'withdrawn'];
+export const EDITABLE_TASK_STATUSES: readonly TaskStatus[] = ['pending', 'submitting', 'active', 'rejected'];
 export function isTaskStatus(value: unknown): value is TaskStatus {
   return typeof value === 'string' && (TASK_STATUSES as readonly string[]).includes(value);
 }

@@ -82,14 +82,12 @@ const timeline = computed<TaskHistoryEvent[]>(() => {
     <div><dt><AppFieldLabel :text="t('mainRegulations.country')" /></dt><dd>{{ record.regulationCountry ? t(`templates.countries.${record.regulationCountry}`) : '- -' }}</dd></div>
     <div class="description"><dt><AppFieldLabel :text="t('mainRegulations.law')" /></dt><dd>{{ record.regulations?.join('、') || '- -' }}</dd></div>
   </dl></section>
-  <section v-if="block === 'sections'" class="detail-panel"><h2>{{ t('executionDetail.subtaskInfo') }}</h2><dl v-if="sectionCode" class="summary"><div v-for="key in (['brand','series','model'] as const)" :key="key"><dt><AppFieldLabel class="app-field-label" :text="t(`projects.${key}`)" /></dt><dd>{{ executed ? record[key] || '- -' : '- -' }}</dd></div></dl>
+  <section v-if="block === 'sections'" class="detail-panel"><h2>{{ t('executionDetail.subtaskInfo') }}</h2>
     <div v-if="!executed || !record.subTasks.length" class="empty-types"><AppFieldLabel class="app-field-label" :text="t('taskExecution.types')" /> <span>- -</span></div>
-    <!-- 分项详情视图（2026-12-16 用户七次裁决 + 2026-12-17 修订）：左标签用「分项信息」，
-         数据列表首列头保持「分项类型」；不渲染「配置项完成进度」总览行与进度条，
-         仅展示当前分项任务类型的信息。主任务详情等其它调用方（不传 sectionCode）
-         保持原「任务类型」标签与总览进度。 -->
-    <div v-else-if="sectionCode" class="task-breakdown">
-      <AppFieldLabel class="app-field-label task-type-label" :text="t('executionDetail.subtaskInfo')" />
+    <!-- 分项详情视图（2026-12-18 用户裁决）：区块内不再重复「分项信息」文本，列表独占整行；
+         数据列表首列头保持「分项类型」，不渲染「配置项完成进度」总览行与进度条，仅展示当前分项任务类型的信息。
+         主任务详情等其它调用方（不传 sectionCode）保持原「任务类型」标签与总览进度。 -->
+    <div v-else-if="sectionCode" class="task-breakdown list-only">
       <div class="task-type-content">
         <div class="subtask-table-scroll"><table class="subtask-table"><thead><tr><th scope="col">{{ t('sections.sectionType') }}</th><th scope="col">{{ t('taskExecution.date') }}</th><th scope="col">{{ t('projects.executor') }}</th><th scope="col">{{ t('sectionExecution.reviewer') }}</th><th scope="col">{{ t('executionTable.template') }}</th><th scope="col">{{ t('executionProgress.configuration') }}</th><th scope="col">{{ t('executionProgress.status') }}</th></tr></thead><tbody>
           <tr v-for="task in visibleSubTasks" :key="task.code"><td>{{ label(task.code) }}</td><td>{{ task.target || '- -' }}</td><td>{{ task.executor || '- -' }}</td><td>{{ task.reviewer || '- -' }}</td><td>{{ task.code === 'vehicle' ? assignedTemplate(task.template) : '- -' }}</td><td><div class="field-progress"><a-progress :percent="taskProgress[task.code]!.percent / 100" :stroke-width="12" :show-text="false" :aria-label="`${label(task.code)} ${progressText(taskProgress[task.code]!)}`" /><span>{{ progressText(taskProgress[task.code]!) }}</span></div></td><td><AppStatusTag :role="statusRole(displayStatus(task), 'projects')" :label="t(`taskStatus.${displayStatus(task)}`)" /></td></tr>
@@ -115,7 +113,7 @@ const timeline = computed<TaskHistoryEvent[]>(() => {
 .summary dt,.summary dd{line-height:var(--mt-ds-line-body);font-size:var(--mt-ds-font-body)}
 .summary dt :deep(.mt-field-label){vertical-align:baseline}
 
-.task-breakdown{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:baseline;gap:var(--mt-ds-space-2);margin-top:var(--mt-ds-space-4)}
+.task-breakdown{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:baseline;gap:var(--mt-ds-space-2);margin-top:var(--mt-ds-space-4)}.task-breakdown.list-only{grid-template-columns:minmax(0,1fr)}
 .task-type-content{min-width:0}
 .completion-overview{display:flex;align-items:center;gap:var(--mt-ds-space-6);min-height:var(--mt-ds-line-body);margin-bottom:var(--mt-ds-space-3)}
 .completion-overview>span{flex-shrink:0;line-height:var(--mt-ds-line-body)}

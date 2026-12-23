@@ -29,6 +29,22 @@ export function registerDependencyProvider(type: string, provider: Provider) {
 }
 const types: Record<ReferenceField, string> = { refVehicle: 'vehicle', refTechnical: 'technical', refTesting: 'testing', refReport: 'report' };
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+/** 审批意见按轮次累积，历史证据只增不删；新轮次只清当前结论字段。 */
+export interface ReviewRecord { round?: number; actor?: string; opinion: string; result: string; time: string }
+export function appendReview(record: { reviews?: ReviewRecord[]; approvalRound?: number }, review: ReviewRecord) {
+  record.reviews = [...(record.reviews || []), { round: review.round ?? record.approvalRound ?? 1, ...review }];
+}
+export function currentRejectionReason(record: { reviews?: ReviewRecord[]; approvalRound?: number }): string | undefined {
+  return [...(record.reviews ?? [])].reverse().find(review =>
+    review.result === 'rejected' && (review.round ?? 1) === (record.approvalRound ?? 1),
+  )?.opinion;
+}
+
+/** 当前轮次内是否已有「已通过」结论；旧轮次的通过不计入，供分项只按当前轮次聚合状态。 */
+export function hasApprovedReview(record: { reviews?: ReviewRecord[]; approvalRound?: number }): boolean {
+  const current = record.approvalRound ?? 1;
+  return (record.reviews || []).some(review => review.round === current && review.result === 'completed');
+}
 
 export function snapshotReferences(template: TemplateRecord, records: readonly TemplateRecord[], path: string[] = []): TemplateRecord {
   const key = `${template.id}@${template.version}`;
@@ -39,13 +55,15 @@ export function snapshotReferences(template: TemplateRecord, records: readonly T
     const id = template[field];
     if (!id) continue;
     const pinned = template.referenceSnapshots?.[field];
-    const source = pinned || records.find(row => row.id === id && row.status === 'completed' && !row.disabled);
+    const source = pinned || records.find(row => row.id === id && row.status === 'completed');
     if (!source || source.id !== id || source.type !== types[field] || source.status !== 'completed') throw new Error('Referenced template is unavailable');
     result.referenceSnapshots[field] = snapshotReferences(source, records, [...path, key]);
   }
   return result;
 }
 export function dependencySources(record: DependencyRecord, field: ReferenceField): DependencyRecord[] {
+  const historical = record.approvedReferenceSources?.[field];
+  if (['completed', 'rejected'].includes(record.status) && historical?.length) return historical;
   const template = record.templateSnapshot;
   const id = template?.[field];
   if (!id) return [];
@@ -58,18 +76,23 @@ export function dependencySources(record: DependencyRecord, field: ReferenceFiel
     && source.template === id && source.version === version,
   );
 }
-export function pendingDependencies(record: DependencyRecord): ReferenceField[] {
-  return REFERENCE_FIELDS.filter(field => {
-    if (!record.templateSnapshot?.[field]) return false;
+export function pendingDependencies(record: DependencyRecord, ancestors: ReadonlySet<string> = new Set()): ReferenceField[] {
+  const identity = `${record.project || record.projectId}:${record.template}@${record.version}:${record.id}`;
+  const references = REFERENCE_FIELDS.filter(field => !!record.templateSnapshot?.[field]);
+  // Legacy snapshots must not bypass the execution gate through a completed but invalid source.
+  if (ancestors.has(identity)) return references;
+  const path = new Set(ancestors).add(identity);
+  return references.filter(field => {
     const sources = dependencySources(record, field);
-    return sources.length !== 1 || sources[0]!.status !== 'completed';
+    return sources.length !== 1 || sources[0]!.status !== 'completed'
+      || pendingDependencies(sources[0]!, path).length > 0;
   });
 }
 export function requireDependencies(record: DependencyRecord) {
   if (pendingDependencies(record).length) throw new Error('Referenced tasks are not approved');
 }
 export function requireWritablePrevious(previous?: DependencyRecord, next?: DependencyRecord) {
-  if (previous && ['completed', 'voided'].includes(previous.status)) throw new Error('Task is read-only');
+  if (previous && ['completed', 'voided', 'withdrawn'].includes(previous.status)) throw new Error('Task is read-only');
   if (previous && next && ((previous.approvalRound || 1) !== (next.approvalRound || 1) || previous.template !== next.template || previous.version !== next.version)) throw new Error('Task binding or approval round changed');
 }
 export function startExecutionRound(record: DependencyRecord) {

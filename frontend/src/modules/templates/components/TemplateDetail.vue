@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
+import TemplateProcessingTimeline from './TemplateProcessingTimeline.vue';
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import ExcelJS from 'exceljs';
@@ -53,7 +55,7 @@ const versions = computed(() => {
  return [...new Map(rows.filter(r=>r.name===props.record.name && r.type===props.record.type).map(r=>[`${r.id}:${r.version}`,r])).values()].sort((a,b)=>b.updated.localeCompare(a.updated));
 });
 const keyOf = (row: TemplateRecord) => `${row.id}:${row.version}`;
-const events = computed(() => [...(props.record.events || [])].reverse());
+const events = computed(() => [...(props.record.events || [])]);
 async function exportVersions() {
  if (exporting.value || !checked.value.length) return; exporting.value = true;
  try {
@@ -73,13 +75,14 @@ async function exportVersions() {
 </script>
 <template>
  <div class="template-detail">
+  <RejectionNotice :status="record.status" :reason="[...(record.events ?? [])].reverse().find(event => event.action === 'reject' || event.action === 'rejected')?.opinion" />
   <div class="detail-block"><h2>{{ t('templateEditor.basic') }}</h2><AppDetailList :colon="true" :fields="fields.map(key=>({key,label:label(key),value:value(record,key)}))" /></div>
   <div class="detail-block"><h2>{{ t('templates.entries') }}</h2><div class="table-scroll"><table><thead><tr><th v-for="key in configKeys" :key="key">{{ configLabel(key) }}</th></tr></thead><tbody><tr v-for="entry in record.entries" :key="entry.id"><td v-for="key in configKeys" :key="key">{{ cell(entry,key) }}</td></tr></tbody></table></div><a-empty v-if="!record.entries.length" /></div>
   <div class="detail-block"><h2>{{ t('templateDetail.versions') }}</h2>
    <div v-if="checked.length" class="selection-toolbar"><a-button type="text" :loading="exporting" @click="exportVersions"><template #icon><IconDownload /></template>{{ t('templates.export') }}</a-button><span>{{ t('templateDetail.selected',{count:checked.length}) }}</span><a-button type="text" :disabled="exporting" @click="checked=[]">{{ t('templateDetail.clear') }}</a-button></div>
    <div class="table-scroll"><table><thead><tr><th><a-checkbox :model-value="checked.length === versions.length && !!versions.length" :indeterminate="!!checked.length && checked.length < versions.length" :aria-label="t('templateDetail.selectAll')" @change="v=>checked=v ? versions.map(keyOf) : []" /></th><th v-for="key in ['version','versionNote','updatedBy','updated']" :key="key">{{ label(key) }}</th></tr></thead><tbody><tr v-for="row in versions" :key="keyOf(row)"><td><a-checkbox :model-value="checked.includes(keyOf(row))" :aria-label="row.version" @change="v=>checked=v ? [...checked,keyOf(row)] : checked.filter(k=>k!==keyOf(row))" /></td><td>{{ row.version || '—' }}</td><td>{{ row.versionNote || '—' }}</td><td>{{ row.updatedBy }}</td><td>{{ row.updated }}</td></tr></tbody></table></div>
   </div>
-  <div class="detail-block"><h2>{{ t('templateDetail.timeline') }}</h2><a-timeline v-if="events.length" class="processing-timeline"><a-timeline-item v-for="(event,index) in events" :key="index"><div class="timeline-heading"><span>{{ t(`templateDetail.${event.action}`) }}</span><span>{{ event.actor }}</span><time>{{ event.time }}</time></div><p v-if="event.opinion">{{ event.opinion }}</p></a-timeline-item></a-timeline><a-empty v-else :description="t('templateDetail.noEvents')" /></div>
+  <div class="detail-block"><h2>{{ t('templateDetail.timeline') }}</h2><TemplateProcessingTimeline :events="events" :name="record.name" :reviewer="record.reviewer" /></div>
  </div>
 </template>
 <style scoped>

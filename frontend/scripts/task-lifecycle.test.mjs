@@ -21,9 +21,9 @@ test('aggregation advances only when every child is approved (2026-12-17 三级�
   assert.equal(aggregateTaskStatus(['pending', 'active']), 'active');
   assert.equal(aggregateTaskStatus([]), 'pending');
 });
-test('finished and review tasks cannot be edited', () => {
-  for (const status of ['reviewing', 'completed', 'voided']) assert.equal(EDITABLE_TASK_STATUSES.includes(status), false);
-  for (const status of ['submitting', 'rejected', 'withdrawn']) assert.equal(EDITABLE_TASK_STATUSES.includes(status), true);
+test('finished, review and withdrawn tasks cannot be edited', () => {
+  for (const status of ['reviewing', 'completed', 'voided', 'withdrawn']) assert.equal(EDITABLE_TASK_STATUSES.includes(status), false);
+  for (const status of ['submitting', 'rejected']) assert.equal(EDITABLE_TASK_STATUSES.includes(status), true);
 });
 
 // A withdrawn parent gates all associated children.

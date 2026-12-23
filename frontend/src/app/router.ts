@@ -59,6 +59,7 @@ const router = createRouter({
       component: () => import('../modules/dashboard/pages/MessageCenterPage.vue'),
       meta: { layout: 'product', hideSidebar: true },
     },
+    ...(!connected ? [{ path: '/experience', name: 'experience', component: () => import('../modules/experience/pages/ExperiencePage.vue'), meta: { layout: 'product', hideSidebar: true } }] : []),
     ...pendingNavigationItems.map((item) => ({
       path: item.path,
       name: item.name,

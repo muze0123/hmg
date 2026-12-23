@@ -32,12 +32,16 @@ const jumpPage = ref(1);
 const FILTER_KEYS = ['module', 'operator', 'time'] as const;
 const COLUMN_KEYS = ['module', 'file', 'operator', 'time', 'stage'] as const;
 type ColumnKey = (typeof COLUMN_KEYS)[number];
+/* 列宽合计 920px < 抽屉内容区 968px（宽 min(1000px,100vw) - body 左右各 16px），
+   保证最后一列「操作」无需横向滚动即完整可见（2026-12-18 用户裁决）。
+   压缩优先给可省略的文件名称列与留白较大的模块/操作人/任务阶段列；
+   操作时间的 19 字符时间戳已接近 160px 满载，不再压缩；操作列保留 120px 容纳「下载错误数据」。 */
 const COLUMN_DEFS: Record<ColumnKey, Pick<TableColumnData, 'slotName' | 'dataIndex' | 'width' | 'ellipsis'>> = {
-  module: { slotName: 'module', width: 120 },
-  file: { slotName: 'file', width: 240, ellipsis: true },
-  operator: { dataIndex: 'operator', width: 90 },
+  module: { slotName: 'module', width: 100 },
+  file: { slotName: 'file', width: 200, ellipsis: true },
+  operator: { dataIndex: 'operator', width: 80 },
   time: { slotName: 'time', width: 160 },
-  stage: { slotName: 'stage', width: 280 },
+  stage: { slotName: 'stage', width: 260 },
 };
 const ACTION_COLUMN_WIDTH = 120;
 
@@ -437,20 +441,24 @@ async function downloadErrorData(task: ImportTaskRecord) {
 .tc-filters { padding: 16px 0; }
 
 /* 静态说明条：info 面、4px 圆角、无阴影（DESIGN.md · Alert）。
-   与上方筛选条件、下方数据列表均 12px（DESIGN.md · 相邻区块一律 12px），上下对称。 */
-.tc-note { margin-top: 12px; border-radius: 4px; }
-/* 说明条存在时，表格区不再叠加自身的 8px 上间距，保证说明条 ↔ 列表恰为 12px。 */
+   2026-12-18 用户裁决：本元素 margin 归 0——与上方筛选条件的间距由筛选区自带
+   padding-bottom 16px 提供，不再叠加自身 margin。 */
+.tc-note { margin: 0; border-radius: 4px; }
+/* 说明条存在时，表格区不再叠加自身的 8px 上间距，说明条 ↔ 列表间距由本条 margin 承担。 */
 .tc-note + .tc-table-wrap { margin-top: 12px; }
 
 /* 表格区：白底、无外框、行分割线，表头/单元格样式统一在 global.css。
    不撑满抽屉（flex: 0 1 auto）：行数少时容器随内容收高，分页器紧随数据列表；
    行数多时容器按可用高度收缩并内部滚动，是唯一的垂直滚动 owner；
    横向溢出由 Arco 的表格内容区自行承载，不外溢到抽屉壳。
-   上间距：无说明条时（导入数据）与筛选条件 8px；有说明条时由 `.tc-note + .tc-table-wrap` 接管为 12px。 */
+   上间距：无说明条时（导入数据）与筛选条件 8px；有说明条时由 `.tc-note + .tc-table-wrap` 接管为 12px。
+   下间距 16px：与分页器的间隔由本区 margin-bottom 提供（2026-12-18 裁决，
+   分页器自身 margin 恒 0），两页签一致。 */
 .tc-table-wrap {
   flex: 0 1 auto;
   min-height: 0;
   margin-top: 8px;
+  margin-bottom: 16px;
   overflow: auto;
 }
 
@@ -491,7 +499,9 @@ async function downloadErrorData(task: ImportTaskRecord) {
 .tc-nowrap { display: inline-block; white-space: nowrap; }
 
 /* 列表页脚：总数 → 每页条数 → 页码 → 跳至，右对齐；控件表面复用 global.css 的 app-pagination。
-   total 与分页组之间 16px（gap 8px + margin-right 8px），不加容器边框。 */
+   total 与分页组之间 16px（gap 8px + margin-right 8px），不加容器边框。
+   2026-12-18 用户裁决：本元素 margin 归 0——与数据列表的间距由表格区（唯一滚动 owner）
+   与页脚之间自然衔接提供，页脚不再自带外间距。 */
 .tc-pagination {
   display: flex;
   flex: none;
@@ -499,7 +509,7 @@ async function downloadErrorData(task: ImportTaskRecord) {
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
-  padding-top: 16px;
+  margin: 0;
   color: var(--color-text-2);
 }
 .pagination-total { margin-right: 8px; color: var(--color-text-3); font-size: 14px; line-height: 22px; }

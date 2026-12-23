@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import { executionActions } from '../../../shared/detailActions';
+import { pendingDependencies, type DependencyRecord } from '../../../shared/executionDependencies';
 import TaskExportDialog, { type TaskExportSource } from './TaskExportDialog.vue';
 import { childDisplayStatus, childLocked } from '../../projects/data/suspension';
 import { computed, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Message, type TableColumnData } from '@arco-design/web-vue';
-import { IconDownload, IconFilter, IconPlus, IconRefresh, IconSearch, IconSettings } from '@arco-design/web-vue/es/icon';
+import { IconDownload, IconFilter, IconRefresh, IconSearch, IconSettings } from '@arco-design/web-vue/es/icon';
 import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
 import AppPagination from '../../../design/components/AppPagination.vue';
 import AppStatusTag from '../../../design/components/AppStatusTag.vue';
@@ -58,16 +60,18 @@ function changeFilters(items: ColumnSettingsItem[]) {
 function options(key: Key): string[] {
   if (key === 'status') return [...TASK_STATUSES];
   if (key === 'priority') return [...PRIORITY_CODES];
-  return [...new Set(scopedRows.value.map(row => row[key] || '').filter(Boolean))];
+  return [...new Set(scopedRows.value.map(row => (key === 'id' ? row.project : row[key]) || '').filter(Boolean))];
 }
 function optionLabel(key: Key, value: string) { return key === 'status' ? t(`taskStatus.${value}`) : key === 'priority' ? t(`projects.${value}`) : value; }
-function cell(row: Row, key: Key) { if (key === 'status') return t(`taskStatus.${childDisplayStatus(row.project, row.status)}`); return optionLabel(key, row[key] || '') || '—'; }
+function cell(row: Row, key: Key) { if (key === 'status') return t(`taskStatus.${childDisplayStatus(row.project, row.status)}`); return optionLabel(key, (key === 'id' ? row.project : row[key]) || '') || '—'; }
 function compare(a: Row, b: Row, key: Key, order: string) {
-  const x = key === 'status' ? childDisplayStatus(a.project, a.status) : a[key] || '', y = key === 'status' ? childDisplayStatus(b.project, b.status) : b[key] || '';
+  const x = key === 'status' ? childDisplayStatus(a.project, a.status) : (key === 'id' ? a.project : a[key]) || '', y = key === 'status' ? childDisplayStatus(b.project, b.status) : (key === 'id' ? b.project : b[key]) || '';
   if (!x || !y) return x ? -1 : y ? 1 : 0;
   return x.localeCompare(y, undefined, { numeric: true }) * (order === 'descend' ? -1 : 1);
 }
 function canParticipate(row: Row): boolean { return row.owner === MOCK_CURRENT_USER.name || !!row.assignments?.some(group => assignmentIsMine(group,MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId)); }
+/** 报告是否存在未审批通过的上游引用（列表行仅含展示字段，按依赖记录口径读取快照）。 */
+function blockedByDependencies(row: Row): boolean { return pendingDependencies(row as unknown as DependencyRecord).length > 0; }
 /** 当前用户是否为该行审批人：历史数据可能存人名或账号 ID，两种口径都识别。 */
 function isReviewer(row: Row): boolean { return row.reviewer === MOCK_CURRENT_USER.name || row.reviewer === MOCK_CURRENT_USER.accountId; }
 /* 关系 tab 栏（2026-12-16 用户裁决）：全部 / 待处理的 / 已处理的 / 我发起的 / 我参与的 / 抄送我的，
@@ -77,19 +81,26 @@ type RelationshipTab = typeof relationshipTabs[number];
 const activeRelationship = ref<RelationshipTab>('all');
 function matchesRelationship(row: Row, tab: RelationshipTab): boolean {
   const user = MOCK_CURRENT_USER.name;
-  // 待处理 tab（2026-12-17 终版，口径「待我办理」，三分项 / 任务管理同源）：
-  // ① 待处理且我可参与执行 → 去【执行】；② 已驳回且我可参与 → 去【编辑】返工；
-  // ③ 审批中且当前用户=审批人 → 去【审批】。主任务闩锁行不纳入；
-  // 待提交（草稿）、进行中（已提交 / 撤回返工）、历史已撤回及终态均不纳入待办。
+  // 待处理 tab（2026-12-21 终版，口径「待我办理」，与任务管理 / 分项管理同源）：
+  // ① 待处理且我可参与执行 → 去【执行】；② 待提交且我可参与 → 去【编辑】续填并提交；
+  // ③ 已驳回且我可参与 → 去【编辑】返工；④ 审批中且当前用户=审批人 → 去【审批】。
+  // 主任务闩锁行、进行中（已提交 / 撤回返工）、历史已撤回及终态均不纳入待办。
   if (tab === 'pending') {
+    // 报告上游未审批通过时无可执行动作，不计入「待处理的」待我办理。
+    if (props.module === 'reports' && blockedByDependencies(row)) return false;
+    if (props.module === 'reports') {
+      const status = childDisplayStatus(row.project,row.status);
+      if (status === 'rejected') return canParticipate(row);
+      if (['completed','withdrawn','voided'].includes(status)) return false;
+    }
     if (childLocked(row.project, row.status)) return false;
-    if (row.status === 'pending' || row.status === 'rejected') return canParticipate(row);
+    if (row.status === 'pending' || row.status === 'submitting' || row.status === 'rejected') return canParticipate(row);
     if (row.status === 'reviewing') return isReviewer(row);
     return false;
   }
-  // 已处理的（2026-12-17 收尾裁决·已办结口径）：仅已完成 / 已驳回 / 已撤回 / 已作废计入；
-  // 进行中（含撤回返工）与审批中尚未产生处理结论，不计入。
-  if (tab === 'handled') return ['completed', 'rejected', 'withdrawn', 'voided'].includes(row.status);
+  // 已处理的（2026-12-21 终版·已办结口径，已驳回归入「待处理的」）：仅已完成 / 已撤回 / 已作废计入；
+  // 进行中（含撤回返工）、审批中与已驳回（需返工重新提交）尚未产生处理结论，不计入。
+  if (tab === 'handled') return ['completed', 'withdrawn', 'voided'].includes(props.module === 'reports' ? childDisplayStatus(row.project,row.status) : row.status);
   if (tab === 'created') return row.owner === MOCK_CURRENT_USER.name || !!row.assignments?.some(group => assignmentIsMine(group, MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId));
   // 我参与的：可参与（执行人 / 协作分工）或审核人
   if (tab === 'participated') return canParticipate(row) || isReviewer(row);
@@ -101,7 +112,7 @@ const scopedRows = computed(() => props.rows.filter(row => matchesRelationship(r
 const results = computed(() => {
   const rows = scopedRows.value.filter(row => filterOrder.every(key => {
     const value = applied.value[key]; if (!value) return true;
-    const text = key === 'status' ? childDisplayStatus(row.project, row.status) : row[key] || '';
+    const text = key === 'status' ? childDisplayStatus(row.project, row.status) : (key === 'id' ? row.project : row[key]) || '';
     return dates.includes(key) ? text.slice(0, 10) === value : selects.includes(key) ? text === value : text.toLowerCase().includes(value.toLowerCase());
   }));
   return sortKey.value && direction.value ? [...rows].sort((a,b) => compare(a,b,sortKey.value!,direction.value!)) : rows;
@@ -116,28 +127,16 @@ const tableColumns = computed<TableColumnData[]>(() => [
 ]);
 function sort(key: string, order: string) { sortKey.value = filterOrder.includes(key as Key) ? key as Key : undefined; direction.value = order === 'ascend' || order === 'descend' ? order : undefined; page.value = 1; }
 function actions(row: Row) {
-  // 主任务撤回闩锁：下级统一显示已撤回，仅保留详情，不渲染任何操作按钮。
-  if (childLocked(row.project, row.status)) return [];
-  if (['pending','submitting','active','rejected','withdrawn'].includes(row.status) && !canParticipate(row)) return [];
-  if (row.status === 'active' && row.returnedFromReview) return ['edit'];
-  if (row.status === 'pending' || row.status === 'active') return ['execute'];
-  if (['submitting', 'rejected', 'withdrawn'].includes(row.status)) return ['edit'];
-  // 审批中行按身份判定（2026-12-17 终版裁决）：撤回为执行人/提交人专属（含协作分工），审批为审批人专属；
-  // 仅执行人→【详情】【撤回】；仅审批人→【详情】【审批】；执行人=审批人=当前用户（同一人）→【详情】【撤回】【审批】三键同显。
-  if (row.status === 'reviewing') {
-    const actions: string[] = [];
-    if (canParticipate(row)) actions.push('withdraw');
-    if (isReviewer(row)) actions.push('review');
-    return actions;
-  }
-  return [];
+  // 2026-12-22 用户裁决（恢复此前逻辑）：待处理状态行操作固定为【详情】【执行】，上游依赖是否通过
+  // 不在列表层裁剪入口；上游未通过时由执行/详情页的门禁提示与写操作拦截负责。
+  if (props.module === 'reports' && childDisplayStatus(row.project,row.status) === 'rejected') return ['edit'];
+  return executionActions(props.module === 'reports' ? childDisplayStatus(row.project,row.status) : row.status, { locked: childLocked(row.project, row.status), participant: canParticipate(row), reviewer: isReviewer(row), returnedFromReview: row.returnedFromReview });
 }
 const withdrawing = ref<Row>();
 function open(row: Row, action: string) {
-  if (action !== 'view' && childLocked(row.project, row.status)) return;
+  if (action !== 'view' && childLocked(row.project, row.status) && !(props.module === 'reports' && action === 'edit' && childDisplayStatus(row.project,row.status) === 'rejected')) return;
   if (action === 'withdraw') { withdrawing.value = row; return; }
-  const mode = action;
-  void router.push(`/tasks/${props.module}/${row.id}/${mode}`);
+  void router.push(`/tasks/${props.module}/${row.id}/${action}`);
 }
 function withdraw() {
   const row = withdrawing.value;
@@ -194,7 +193,7 @@ async function exportRows() {
       </div>
     </form>
     <section class="panel list-panel" :aria-label="t(`executionList.modules.${module}`)">
-      <div class="toolbar"><div class="toolbar-actions"><a-button v-if="module === 'certificates'" type="primary" @click="router.push('/tasks/certificates/new')"><template #icon><IconPlus /></template>{{ t('cert.new') }}</a-button><a-button class="app-btn-neutral" @click="requestExport"><template #icon><IconDownload /></template>{{ t('sections.export') }}</a-button></div>
+      <div class="toolbar"><a-button class="app-btn-neutral" @click="requestExport"><template #icon><IconDownload /></template>{{ t('sections.export') }}</a-button>
         <div class="toolbar-settings">
           <!-- 视角切换已按 2026-12-17「身份共存」裁决移除：审批中行执行人→撤回、审批人→审批同时显示，不再切换视角。 -->
           <ColumnSettingsPopover v-model:visible="columnOpen" :items="columnItems" :default-items="columnDefaults" :title="t('sections.columns.settings')" :list-aria-label="t('sections.columns.settings')" :show-label="t('sections.filters.show')" :restore-label="t('sections.filters.restore')" @change="columns = $event"><a-tooltip :content="t('sections.columns.settings')"><a-button class="app-btn-neutral icon-button" :aria-label="t('sections.columns.settings')"><IconSettings /></a-button></a-tooltip></ColumnSettingsPopover>
@@ -202,7 +201,7 @@ async function exportRows() {
       </div>
       <a-table row-key="id" :columns="tableColumns" :data="results.slice((page-1)*pageSize,page*pageSize)" :pagination="false" :bordered="false" :scroll="{ x: visibleColumns.reduce((sum,item) => sum + (item.key === 'name' ? 280 : 180), 170) }" @sorter-change="sort">
         <template #field="{record,column}"><AppStatusTag v-if="column.dataIndex === 'status' || column.dataIndex === 'priority'" :role="column.dataIndex === 'status' ? statusRole(childDisplayStatus(record.project, record.status), 'tasks') : record.priority === 'urgent' ? 'danger' : record.priority === 'high' ? 'warning' : record.priority === 'medium' ? 'info' : 'neutral'" :label="cell(record, column.dataIndex)" /><span v-else class="execution-cell-text" :class="{'is-task-number':column.dataIndex==='id'}" :title="cell(record,column.dataIndex)">{{ cell(record,column.dataIndex) }}</span></template>
-        <template #actions="{record}"><div class="row-actions"><button type="button" @click="open(record,'view')">{{ t('sections.view') }}</button><button v-for="action in actions(record)" :key="action" type="button" @click="open(record,action)">{{ t(`sections.${action}`) }}</button><TaskExportDialog v-if="exportSource && record.status === 'completed'" :source="exportSource(record.id)" inline /></div></template>
+        <template #actions="{record}"><div class="row-actions"><button type="button" @click="open(record,'view')">{{ t('sections.view') }}</button><button v-for="action in actions(record)" :key="action" type="button" @click="open(record,action)">{{ t(`sections.${action}`) }}</button><TaskExportDialog v-if="exportSource && record.status === 'completed' && !childLocked(record.project, record.status)" :source="exportSource(record.id)" inline /></div></template>
         <template #empty><a-empty :description="t(Object.values(applied).some(Boolean) ? 'executionList.noMatch' : 'executionList.empty')" /></template>
       </a-table>
       <AppPagination v-model:current="page" v-model:page-size="pageSize" :total="results.length" />
@@ -220,7 +219,6 @@ async function exportRows() {
 .panel { min-width: 0; padding: var(--mt-ds-space-4); border-radius: 2px; background: var(--app-surface); }
 .list-panel { overflow: hidden; }
 .toolbar { display:flex; align-items:center; justify-content:space-between; gap:var(--mt-ds-space-2); margin-bottom:var(--mt-ds-space-4); }
-.toolbar-actions { display:flex; align-items:center; gap:var(--mt-ds-space-2); flex-wrap:wrap; min-width:0; }
 .toolbar-settings { display:flex; align-items:center; gap:var(--mt-ds-space-2); flex-wrap:nowrap; }
 .icon-button { display:inline-grid; flex:0 0 32px; width:32px; height:32px; padding:0; place-items:center; }
 .execution-list .list-panel :deep(.arco-table-th) { height:50px; padding:0 12px; background:var(--app-table-header); font-weight:400; white-space:nowrap; }

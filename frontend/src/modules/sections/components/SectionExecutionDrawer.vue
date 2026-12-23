@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n';
 import { Message } from '@arco-design/web-vue';
 import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
+import { vehicleRecords } from '../../vehicle/data/vehicle';
 import { templateRecords } from '../../templates/data/templates';
 import { tagRecords, TAG_OWNER_OPTIONS, normalizeTagColor, DEFAULT_TAG_COLOR } from '../../tags/data/tags';
 import { tagChipColors } from '../../tags/data/tagColor';
@@ -21,7 +22,9 @@ const visible = defineModel<boolean>('visible');
 const emit = defineEmits<{ saved: [] }>();
 const { t } = useI18n();
 const parent = computed(() => projects.value.find(task => task.id === props.item.project));
-const seeded = parent.value ? inheritedSectionRows(parent.value, props.item) : [];
+const vehicle = computed(() => vehicleRecords.value.find(record => record.projectId === props.item.project));
+const vehicleTemplate = computed(() => vehicle.value?.templateSnapshot ?? templateRecords.value.find(record => record.id === parent.value?.subTasks.find(task => task.code === 'vehicle')?.template));
+const seeded = parent.value && props.item.type !== 'vehicle' ? inheritedSectionRows(parent.value, props.item) : [];
 const rows = ref<SectionEntry[]>(seeded);
 const initial = ref(JSON.stringify(rows.value));
 const dirty = computed(() => JSON.stringify(rows.value) !== initial.value || JSON.stringify(tagOwnerMap.value) !== initialTagOwners);
@@ -29,7 +32,7 @@ const people = computed(() => sectionPeople(props.item));
 const templates = computed(() => templateRecords.value.filter(row => row.type === taskCode(props.item.type) && row.status === 'completed' && !row.disabled));
 const rowTemplates = (row: SectionEntry) => matchingRegulationTemplates(templateRecords.value, taskCode(props.item.type), row.law);
 const inheritedLaws = computed(() => parent.value?.regulations ?? []);
-const missingScope = computed(() => !inheritedLaws.value.length);
+const missingScope = computed(() => props.item.type !== 'vehicle' && !inheritedLaws.value.length);
 /** 法规展示文案（2026-12-16 用户裁决）：与任务执行抽屉一致，法规编号 + 法规名称。 */
 const lawLabel = (law: string) => {
   const record = regulationCatalog.find(row => row.id === law);
@@ -40,13 +43,14 @@ const templateLabel = computed(() => t(`sectionExecution.templates.${props.item.
  *  标签取各模版 entries[].tag；负责人选择存独立响应式 Map（computed 行重建不会丢值）。
  *  2026-12-16 二次裁决：标签按标签管理参数展示——名称 chip 带标签颜色（tagChipColors 派生文字/淡底）。 */
 const tagOwners = computed(() => [...TAG_OWNER_OPTIONS].map(option => ({ value: option.accountId, label: option.name })));
-const tagOwnerMap = ref<Record<string, string>>({ ...(props.item.tagOwners ?? {}) });
+const tagOwnerMap = ref<Record<string, string>>({ ...(props.item.tagOwners ?? (props.item.type === 'vehicle' ? Object.fromEntries((vehicle.value?.assignments || []).map(group => [group.tag, group.owner])) : {})) });
+for (const [tag, owner] of Object.entries(tagOwnerMap.value)) tagOwnerMap.value[tag] = TAG_OWNER_OPTIONS.find(option => option.name === owner || option.accountId === owner)?.accountId ?? owner;
 const initialTagOwners = JSON.stringify(tagOwnerMap.value);
 const tagRows = computed(() => {
   const seen = new Set<string>();
   const list: { tag: string; label: string; color: string }[] = [];
-  for (const row of rows.value) {
-    const template = templateRecords.value.find(record => record.id === row.template);
+  const selectedTemplates = props.item.type === 'vehicle' ? [vehicleTemplate.value] : rows.value.map(row => templateRecords.value.find(record => record.id === row.template));
+  for (const template of selectedTemplates) {
     for (const tag of template?.entries ?? []) {
       if (!tag.tag || seen.has(tag.tag)) continue;
       seen.add(tag.tag);
@@ -99,12 +103,12 @@ async function save(submit: boolean) {
   if (missingScope.value) { Message.error(t('mainRegulations.missingScope')); return; }
   // 法规无可用模版属于数据前置条件缺失（2026-12-17 用户确认口径）：保存草稿与提交均拦截，
   // 行内红字 + 「配置任务填写模版」直达链接引导先完成模版配置与审批；提交时额外触发表单校验定位错误。
-  if (rows.value.some(row => !rowTemplates(row).length)) {
+  if (props.item.type !== 'vehicle' && rows.value.some(row => !rowTemplates(row).length)) {
     if (submit) await formRef.value?.validate();
     Message.error(t('mainRegulations.missingTemplates')); return;
   }
   if (submit) {
-    const errors = await formRef.value?.validate();
+    const errors = props.item.type === 'vehicle' ? undefined : await formRef.value?.validate();
     if (errors) { formRef.value?.scrollToField(Object.keys(errors)[0]); return; }
     if (tagDirty.value) { Message.warning(t('sectionExecution.tags.ownerRequired')); await nextTick(); bodyRef.value?.querySelector<HTMLElement>('.tag-owner-cell .arco-select-view')?.focus(); return; }
   }
@@ -133,8 +137,9 @@ async function save(submit: boolean) {
       </section>
       <section class="execution-panel">
         <h2>{{ t('sectionExecution.info') }}</h2>
+        <a-descriptions v-if="item.type === 'vehicle'" :column="1"><a-descriptions-item><template #label><AppFieldLabel class="app-detail-label" :text="templateLabel" context="detail" /></template>{{ vehicleTemplate ? `${vehicleTemplate.name} · ${vehicleTemplate.version}` : '—' }}</a-descriptions-item></a-descriptions>
         <p v-if="missingScope" class="missing-template" role="alert">{{ t('mainRegulations.missingScope') }}</p>
-        <a-form ref="formRef" :model="form" :disabled="busy || childLocked(item.project, item.status)" class="entry-form">
+        <a-form v-if="item.type !== 'vehicle'" ref="formRef" :model="form" :disabled="busy || childLocked(item.project, item.status)" class="entry-form">
           <div class="entry-scroll"><table class="entry-table"><thead><tr>
             <th scope="col">{{ t('sections.law') }}</th><th scope="col"><span class="required-mark" aria-hidden="true">*</span> {{ templateLabel }}</th>
             <th v-if="item.type === 'technical'" scope="col"><span class="required-mark" aria-hidden="true">*</span> {{ t('sectionExecution.externalReview') }}</th>

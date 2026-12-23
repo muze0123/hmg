@@ -1,7 +1,7 @@
 import { MAIN_TASK_STATUSES, aggregateTaskStatus, type TaskStatus } from '../../../shared/taskLifecycle';
-import { ref } from 'vue';
+import { reactive, ref } from 'vue';
 import { fixtureRegulationScope } from './regulationCatalog';
-import { sectionSeeds, ensureSectionSeeds } from '../../sections/data/fixtures';
+import { sectionSeeds, ensureSectionSeeds, downstreamScenarios, scenarioTypes } from '../../sections/data/fixtures';
 
 /** 任务类型：分项任务（由子项审批状态派生父任务状态）/ 独立任务（状态手动维护） */
 export type ProjectType = 'section' | 'standalone';
@@ -35,7 +35,7 @@ export interface SubTask {
   returnedFromReview?: boolean;
 }
 
-export interface Attachment { name: string; size: number }
+export interface Attachment { name: string; size: number; file?: File }
 
 export interface TaskExecutionDraft {
   regulationRegion?: string;
@@ -101,7 +101,7 @@ export interface Project {
 }
 
 /** 当前登录用户（mock，待接入权限接口）：新建 / 编辑自动记入创建人、更新人 */
-export const MOCK_CURRENT_USER = { accountId: 'demo-wang', name: '王建国', role: 'compliance' as const };
+export const MOCK_CURRENT_USER = reactive({ accountId: 'demo-wang', name: '王建国', role: 'compliance' as const });
 
 /** 系统设置「任务编排」演示数据（暂无系统设置模块，内置 mock 供新建任务选择） */
 export interface TaskOrchestrationNode { kind: 'submit' | 'review' | 'end'; label: string; detail: string }
@@ -133,7 +133,7 @@ function nowText(): string {
 }
 
 export function nextProjectId(records: Project[] = projects.value): string {
-  const max = records.reduce((current, record) => Math.max(current, Number(record.id.split('-')[1]) || 0), 0);
+  const max = records.reduce((current, record) => Math.max(current, (/^PROJ-\d+$/.test(record.id) ? Number(record.id.slice(5)) : 0)), 0);
   return `PROJ-${String(max + 1).padStart(4, '0')}`;
 }
 
@@ -329,8 +329,10 @@ const seeds: Project[] = [
   build(9, { name: '智能驾驶分项任务', type: 'section', status: 'active', subTasks: [sub('certificate', 'rejected'), sub('report', 'completed')] }),
   // 分项任务：无驳回、都在审批中、无进行中 → 审批中
   build(10, { name: '座舱娱乐分项任务', type: 'section', status: 'reviewing', subTasks: [sub('vehicle', 'reviewing'), sub('technical', 'reviewing')] }),
-  build(11, { name: '充电接口合规评估', status: 'pending', priority: 'low', type: 'standalone', owner: '李四' }),
-  build(12, { name: '定位数据采集合规', status: 'submitting', priority: 'medium', type: 'standalone', owner: '王五' }),
+  // 2026-12-21 数据修正：两项主任务初始按待处理 / 待提交创建时未写车型参数，但其分项已提交执行
+  // （PROJ-0012 技术资料 / 测试记录、PROJ-0013 技术资料）并触发主任务升为进行中，车辆配置须与主任务状态一致。
+  build(11, { name: '充电接口合规评估', status: 'pending', priority: 'low', type: 'standalone', owner: '李四', brand: '品牌1', series: 'S1', model: 'M2' }),
+  build(12, { name: '定位数据采集合规', status: 'submitting', priority: 'medium', type: 'standalone', owner: '王五', brand: '品牌2', series: 'S3', model: 'M3' }),
   build(13, { name: '云端服务数据合规', status: 'active', priority: 'high', type: 'standalone', owner: '张三', brand: '品牌2', series: 'S3', model: 'M4', subTasks: TASK_CODES.map(code => ({ ...sub(code, code === 'vehicle' ? 'completed' : code === 'technical' ? 'active' : 'pending'), target: '2026-11-30', template: code === 'vehicle' ? 'vehicle-TPL-2' : code === 'technical' ? 'technical-TPL-1' : '' })) }),
   build(14, { name: '车联网通信安全评估', status: 'withdrawn', priority: 'urgent', type: 'section', owner: '李四', brand: '品牌1', series: 'S1', model: 'M2', subTasks: ['vehicle', 'testing', 'report'].map(code => ({ ...sub(code, 'reviewing', '李四', '王五'), target: '2026-11-30', template: code === 'vehicle' ? 'vehicle-TPL-2' : '' })) }),
   build(15, { name: '供应商数据合规审计', status: 'completed', priority: 'medium', type: 'standalone', owner: '王五', actualEnd: '2026-11-09', brand: '品牌2', series: 'S3', model: 'M5', subTasks: ['technical', 'certificate', 'report'].map(code => ({ ...sub(code, 'completed'), target: '2026-11-08' })) }),
@@ -342,6 +344,58 @@ const seeds: Project[] = [
   // 2026-12-17 主任务聚合示例：全部分项任务审批通过（completed）→ 主任务状态「审批中」。
   build(18, { name: '整车电子电气分项任务', type: 'section', status: 'active', priority: 'high', subTasks: [sub('vehicle', 'completed'), sub('technical', 'completed'), sub('testing', 'completed')] }),
 ];
+
+// Linked example generated through the same section, template and execution-record owners.
+seeds.push(build(40, {
+  name: 'M1 整车认证全链路任务',
+  type: 'section',
+  status: 'active',
+  priority: 'high',
+  owner: MOCK_CURRENT_USER.name,
+  brand: '品牌1',
+  series: 'S1',
+  model: 'M1',
+  description: '车型配置已审批通过，技术资料待执行，后续关联测试记录、报告及证书。',
+  subTasks: ['vehicle', 'technical', 'testing', 'report', 'certificate'].map(code => ({
+    ...sub(code, code === 'vehicle' ? 'completed' : 'active', MOCK_CURRENT_USER.name, '李四'),
+    target: '2026-12-30',
+    template: code === 'vehicle' ? 'TPL-1-3' : '',
+  })),
+}));
+
+seeds.push(build(42, {
+  name: 'M1 技术资料执行中任务',
+  type: 'section',
+  status: 'active',
+  priority: 'high',
+  owner: MOCK_CURRENT_USER.name,
+  brand: '品牌1',
+  series: 'S1',
+  model: 'M1',
+  description: '车型配置已审批通过，技术资料已开始填写，等待补充其余参数并提交审批。',
+  subTasks: [
+    { ...sub('vehicle', 'completed', MOCK_CURRENT_USER.name), template: 'TPL-1-3' },
+    { ...sub('technical', 'active', MOCK_CURRENT_USER.name), template: '' },
+  ],
+}));
+
+for (const scenario of downstreamScenarios) {
+  seeds.push(build(Number(scenario.project.replace('PROJ-', '')) - 1, {
+    name: scenario.name,
+    type: 'section',
+    status: 'active',
+    priority: 'high',
+    owner: MOCK_CURRENT_USER.name,
+    brand: '品牌1',
+    series: 'S1',
+    model: 'M1',
+    description: '已关联同一主任务下审批通过的上游数据，继续完成本任务填写与审批。',
+    subTasks: scenarioTypes(scenario.type).map(type => ({
+      ...sub(type === 'test' ? 'testing' : type, type === scenario.type ? 'active' : 'completed', MOCK_CURRENT_USER.name),
+      template: type === 'vehicle' ? 'TPL-1-3' : '',
+    })),
+  }));
+}
 
 // Templates for non-vehicle types belong to section execution entries, not main task configuration.
 for (const task of seeds) for (const child of task.subTasks) if (child.code !== 'vehicle') child.template = '';
@@ -427,6 +481,7 @@ for (const task of seeds) {
     event(`${section.id}-create`, 'create', '2026-11-06 09:00:00', task.owner, [code]);
     if (section.status === 'pending') continue;
     event(`${section.id}-draft`, 'draft', '2026-11-07 09:00:00', executor, [code]);
+    if (section.status === 'submitting') continue;
     event(`${section.id}-execute`, 'execute', '2026-11-08 09:00:00', executor, [code]);
     if (['reviewing', 'completed', 'rejected', 'withdrawn'].includes(section.status)) event(`${section.id}-review`, 'review', '2026-11-09 09:00:00', executor, [code], reviewer);
     if (section.status === 'completed') event(`${section.id}-approve`, 'approve', '2026-11-10 09:00:00', reviewer, [code]);
@@ -469,6 +524,9 @@ const vehicleScenarios = [
   { name: 'M6 车型配置复核审批', status: 'reviewing' as const, reviewIdentity: 'submitter' as const },
   // 2026-12-17 终版裁决：审批中三态示例——仅审批人（详情/审批）、仅提交人（详情/撤回）、提交人=审批人（三键）。
   { name: 'M7 车型配置终审复核', status: 'reviewing' as const, reviewIdentity: 'both' as const },
+  // 2026-12-21 补充（用户纠偏）：驳回示例——执行人=当前用户，验证已驳回行操作【详情】【编辑】
+  // 且归集到「待处理的」页签（返工重提）。执行人非当前用户的驳回行为只读演示。
+  { name: 'M8 车型配置驳回返工', status: 'rejected' as const },
 ] as const;
 for (const [index, scenario] of vehicleScenarios.entries()) {
   // 审批身份：reviewer=仅当前用户为审批人（张三提交/王建国审批）；submitter=仅当前用户为提交人；both=同一人。
@@ -478,7 +536,7 @@ for (const [index, scenario] of vehicleScenarios.entries()) {
       : { executor: MOCK_CURRENT_USER.name, reviewer: MOCK_CURRENT_USER.name }
     : { executor: MOCK_CURRENT_USER.name, reviewer: people[1]! };
   const task = build(19 + index, { name: scenario.name, status: 'active', owner: MOCK_CURRENT_USER.name,
-    brand: index === 2 || index === 3 ? '品牌2' : '品牌1', series: index === 1 ? 'S2' : index === 2 || index === 3 ? 'S3' : 'S1', model: ['M2', 'M3', 'M4', 'M5', 'M1', 'M6', 'M7'][index]!, priority: 'medium',
+    brand: index === 2 || index === 3 ? '品牌2' : '品牌1', series: index === 1 ? 'S2' : index === 2 || index === 3 ? 'S3' : 'S1', model: ['M2', 'M3', 'M4', 'M5', 'M1', 'M6', 'M7', 'M8'][index]!, priority: 'medium',
     subTasks: [{ code: 'vehicle', status: scenario.status, target: '2026-12-30', template: 'TPL-1-3',
       executor: vehiclePeople.executor, reviewer: vehiclePeople.reviewer }],
   });
@@ -492,9 +550,10 @@ for (const [index, scenario] of vehicleScenarios.entries()) {
   add('execute', '04', task.owner, []);
   add('create', '04', task.owner, ['vehicle']);
   if (scenario.status !== 'pending') add('draft', '05', task.subTasks[0]!.executor, ['vehicle']);
-  if (scenario.status === 'withdrawn' || scenario.status === 'reviewing') add('review', '06', task.subTasks[0]!.executor, ['vehicle']);
+  if (['withdrawn', 'reviewing', 'rejected'].includes(scenario.status)) add('review', '06', task.subTasks[0]!.executor, ['vehicle']);
   if (scenario.status === 'withdrawn') add('withdraw', '07', task.subTasks[0]!.executor, ['vehicle']);
   if (scenario.status === 'voided') add('void', '07', task.owner, ['vehicle']);
+  if (scenario.status === 'rejected') add('reject', '07', task.subTasks[0]!.reviewer, ['vehicle']);
   task.updatedAt = task.history[task.history.length - 1]!.time;
   seeds.push(task);
 }
@@ -516,11 +575,30 @@ if (voidedSample) {
   voidedSample.updater = '李四';
 }
 
+// Source approval precedes the next stage's execution in each linked workflow.
+for (const scenario of downstreamScenarios) {
+  const task = seeds.find(task => task.id === scenario.project)!;
+  const sections = sectionSeeds.filter(section => section.project === task.id);
+  const types = scenarioTypes(scenario.type);
+  for (const section of sections) {
+    const firstDay = 6 + types.indexOf(section.type) * 5;
+    for (const event of task.history || []) {
+      if (!event.id.startsWith(`${task.id}-${section.id}-`)) continue;
+      const offset = event.action === 'create' ? 0 : event.action === 'draft' ? 1
+        : event.action === 'execute' ? 2 : event.action === 'review' ? 3 : 4;
+      event.time = `2026-11-${String(firstDay + offset).padStart(2, '0')} 09:00:00`;
+    }
+  }
+  task.history?.sort((left, right) => left.time.localeCompare(right.time));
+  task.updatedAt = task.history!.at(-1)!.time;
+}
+
 // Vehicle fixtures reference the actual completed templates used by the execution workflow.
 for (const task of seeds) {
   const child = task.subTasks.find(child => child.code === 'vehicle');
   if (!child) continue;
-  child.template = task.brand === '品牌2' ? 'TPL-1-7' : 'TPL-1-3';
+  // Preserve the approved version referenced by the existing GB-2024-001 technical draft.
+  child.template = task.id === 'PROJ-0013' ? 'TPL-1-3' : task.brand === '品牌2' ? 'TPL-1-7' : 'TPL-1-3';
   task.brand ||= '品牌1'; task.series ||= 'S1'; task.model ||= 'M1';
   for (const event of task.history || []) {
     for (const config of event.taskConfigs || []) if (config.code === 'vehicle') config.template = child.template;
@@ -542,17 +620,35 @@ const approvalScenarios = [
   { name: '车联网服务数据终审', owner: people[0]!, reviewer: MOCK_CURRENT_USER.name },
   { name: '智能座舱数据终审', owner: MOCK_CURRENT_USER.name, reviewer: MOCK_CURRENT_USER.name },
 ] as const;
+const approvalSeedBase = Math.max(...seeds.map(task => Number(task.id.replace('PROJ-', '')) || 0));
 for (const [index, scenario] of approvalScenarios.entries()) {
-  const task = build(25 + index, {
+  const task = build(approvalSeedBase + index, {
     name: scenario.name, status: 'reviewing', type: 'standalone', priority: 'high',
     owner: scenario.owner, reviewer: scenario.reviewer,
     brand: '品牌1', series: 'S1', model: 'M1',
   });
+  // 审批中前置事实补全（2026-12-18 用户纠偏）：能进入审批中，说明主任务已执行配置、
+  // 且全部子项（车型配置）审批通过（sectionApprovalReady 聚合口径）。补齐：
+  // ① 审批聚合标记 + 子项已完成；② 法规范围（法规夹具按任务编号注入：偶数德国 / 奇数中国）；
+  // ③ 完整处理时间线（新建 → 提交审批（执行配置）→ 审批通过 → 执行任务 → 子项送审 →
+  //    子项审批通过 → 聚合升入审批中）。审批人快照由 build/reviewer 承载。
+  task.sectionApprovalReady = true;
+  task.subTasks = [{ code: 'vehicle', status: 'completed', target: '2026-12-15', executor: scenario.owner, reviewer: scenario.reviewer, template: 'TPL-1-3' }];
+  Object.assign(task, fixtureRegulationScope(task.id));
   task.history = [
     { id: `${task.id}-create`, action: 'create', actor: task.creator, time: task.createdAt, taskCodes: [], taskName: task.name, nextActor: scenario.reviewer },
+    { id: `${task.id}-execute`, action: 'execute', actor: scenario.owner, time: '2026-12-08 10:00:00', taskCodes: [], taskName: task.name,
+      vehicle: { brand: task.brand, series: task.series, model: task.model },
+      regulations: { region: task.regulationRegion!, country: task.regulationCountry!, laws: [...task.regulations!] },
+      taskConfigs: [{ code: 'vehicle', target: '2026-12-15', template: 'TPL-1-3' }] },
+    { id: `${task.id}-vehicle-create`, action: 'execute', actor: scenario.owner, time: '2026-12-08 10:00:00', taskCodes: ['vehicle'], taskName: task.name },
+    { id: `${task.id}-vehicle-draft`, action: 'draft', actor: scenario.owner, time: '2026-12-09 09:00:00', taskCodes: ['vehicle'], taskName: task.name },
+    { id: `${task.id}-vehicle-review`, action: 'review', actor: scenario.owner, time: '2026-12-09 15:00:00', taskCodes: ['vehicle'], taskName: task.name, nextActor: scenario.reviewer },
+    { id: `${task.id}-vehicle-approve`, action: 'approve', actor: scenario.reviewer, time: '2026-12-10 09:30:00', taskCodes: ['vehicle'], taskName: task.name },
     { id: `${task.id}-review`, action: 'review', actor: scenario.owner, time: '2026-12-10 10:00:00', taskCodes: [], taskName: task.name, nextActor: scenario.reviewer },
   ];
   task.updatedAt = '2026-12-10 10:00:00';
+  task.updater = scenario.owner;
   seeds.push(task);
 }
 /* 待办示例（2026-12-17 用户纠偏）：「待处理的」页签只纳入待我办理的状态，补齐当前用户名下的
@@ -561,8 +657,9 @@ const todoScenarios = [
   { name: '车载网络数据合规评估', status: 'pending' as const },
   { name: '用户数据导出合规核查', status: 'submitting' as const },
 ];
+const todoSeedBase = Math.max(...seeds.map(task => Number(task.id.replace('PROJ-', '')) || 0));
 for (const [index, scenario] of todoScenarios.entries()) {
-  const task = build(28 + index, { name: scenario.name, status: scenario.status, type: 'standalone', priority: 'medium', owner: MOCK_CURRENT_USER.name });
+  const task = build(todoSeedBase + index, { name: scenario.name, status: scenario.status, type: 'standalone', priority: 'medium', owner: MOCK_CURRENT_USER.name });
   task.history = [{ id: `${task.id}-create`, action: 'create', actor: task.creator, time: task.createdAt, taskCodes: [], taskName: task.name }];
   seeds.push(task);
 }

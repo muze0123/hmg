@@ -6,6 +6,7 @@ import { IconHistory, IconPoweroff, IconRight, IconUser } from '@arco-design/web
 import { useUserProfileStore } from '../../app/stores/userProfile';
 import { useAuthStore } from '../../modules/auth/stores/auth';
 import { openDataAccountUrl, openDataAuditUrl } from '../config/openData';
+const localExperience = import.meta.env.VITE_HMG_API_ENABLED !== 'true';
 import avatarPlaceholder from '../../assets/user-avatar-placeholder.svg';
 const { t, te } = useI18n();
 const route = useRoute();
@@ -51,6 +52,7 @@ function roleLabel(role: string) {
         </section>
         <a class="account-menu-item" :href="openDataAccountUrl" target="_blank" rel="noopener noreferrer" @click="open = false"><IconUser :size="18" /><span>{{ t('account.title') }}</span><IconRight class="account-menu-arrow" /></a>
         <a class="account-menu-item" :href="openDataAuditUrl" target="_blank" rel="noopener noreferrer" @click="open = false"><IconHistory :size="18" /><span>{{ t('account.audit') }}</span><IconRight class="account-menu-arrow" /></a>
+        <router-link v-if="localExperience" class="account-menu-item" to="/experience" @click="open = false"><IconUser :size="18" /><span>{{ t('experience.entry') }}</span><IconRight class="account-menu-arrow" /></router-link>
         <div class="account-menu-divider" />
         <button class="account-menu-item" type="button" @click="open = false; authStore.logout()"><IconPoweroff :size="18" /><span>{{ t('account.logout') }}</span></button>
       </div>

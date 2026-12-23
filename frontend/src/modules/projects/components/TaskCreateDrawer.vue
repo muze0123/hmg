@@ -68,7 +68,7 @@ function resetForm() {
   fileItems.value = (src?.attachments ?? []).map((item, index) => {
     const uid = `copy-${index}`;
     copiedSizes.value.set(uid, item.size);
-    return { uid, name: item.name } as FileItem;
+    return { uid, name: item.name, file: item.file } as FileItem;
   });
   initial.value = JSON.stringify({ ...form });
 }
@@ -122,6 +122,7 @@ async function confirmSave() {
       ? fileItems.value.map((item) => ({
           name: item.file?.name ?? item.name ?? '',
           size: item.file?.size ?? copiedSizes.value.get(String(item.uid)) ?? 0,
+          file: item.file,
         }))
       : undefined;
     if (mode.value === 'edit' && props.editSource) {

@@ -35,13 +35,8 @@ const leave = usePendingChanges(dirty, busy);
 const publish = ref<TemplateVersion>();
 const deleting = ref<TemplateVersion>();
 const referenceKinds = computed<Kind[]>(() => ({ VEHICLE: [], TECHNICAL: ['VEHICLE'], TESTING: ['TECHNICAL'], REPORT: ['TECHNICAL','TESTING'], CERTIFICATE: ['TECHNICAL','REPORT'] }[draft.value?.kind || 'VEHICLE'] as Kind[]));
-function referenceOptions(kind: Kind) { return rows.value.filter(row => row.published && !row.disabled && row.schema.kind === kind && (kind === 'VEHICLE' || row.schema.regulationId === draft.value?.regulationId)); }
+function referenceOptions(kind: Kind) { return rows.value.filter(row => row.published && row.schema.kind === kind && (kind === 'VEHICLE' || row.schema.regulationId === draft.value?.regulationId)); }
 function referenceLabel(row: TemplateVersion) { return `${row.schema.name} · ${row.schema.revision}`; }
-async function availability(row: TemplateVersion) {
- if (busy.value) return; busy.value = true;
- try { await request(`/template-versions/${row.id}/availability`, {enabled: !!row.disabled}, 'POST'); await load(); }
- catch { Message.error(t('connected.saveFailed')); } finally { busy.value = false; }
-}
 async function removeVersion() {
  if (!deleting.value || busy.value) return; busy.value = true;
  try { await request(`/template-versions/${deleting.value.id}`, undefined, 'DELETE'); deleting.value = undefined; await load(); }
@@ -62,7 +57,7 @@ watch(currentApiUser, user => { rows.value=[];taskRows.value=[];selected.value=u
 function create(source?: TemplateVersion) {
   draft.value=source ? structuredClone(source.schema) : { templateId:'', revision:'1', name:'', kind:'VEHICLE', regulationId:'', fields:[], referenceVersions: {} };
   draft.value.referenceVersions ??= {};
-  if (source) draft.value.revision='';
+  if (source) { draft.value.templateId = ''; draft.value.revision = '1'; }
   initial.value=JSON.stringify(draft.value); selected.value=undefined;
 }
 function addColumn(field: Field) { field.columns?.push({id:crypto.randomUUID(),label:'',format:'TEXT',required:false}); }
@@ -95,21 +90,29 @@ async function publishVersion() {
           {{ t('templates.usage') }}
         </a-button>
       </form>
-      <section class="surface"><AppListToolbar :title="t('templates.filling')"><template #actions><a-button type="primary" @click="create()"><template #icon><IconPlus /></template>{{ t('connected.newVersion') }}</a-button></template></AppListToolbar>
+      <section class="surface"><AppListToolbar :title="t('templates.filling')"><template #actions><a-button type="primary" @click="create()"><template #icon><IconPlus /></template>{{ t('templates.new') }}</a-button></template></AppListToolbar>
         <a-alert v-if="failure" type="error">{{ t('connected.loadFailed') }} <a-button type="text" @click="load">{{ t('connected.retry') }}</a-button></a-alert>
         <a-table :data="filtered.slice((page-1)*size,page*size)" row-key="id" :pagination="false" :bordered="false" :loading="loading" :scroll="{x:900}"><template #columns>
           <a-table-column :title="t('connected.name')" :width="200"><template #cell="{record}">{{ record.schema.name }}</template></a-table-column>
           <a-table-column :title="t('connected.templateId')" :width="180"><template #cell="{record}">{{ record.schema.templateId }}</template></a-table-column>
           <a-table-column :title="t('connected.revision')" :width="100"><template #cell="{record}">{{ record.schema.revision }}</template></a-table-column>
           <a-table-column :title="t('connected.kind')" :width="120"><template #cell="{record}">{{ t(`connected.kinds.${record.schema.kind}`) }}</template></a-table-column>
-          <a-table-column :title="t('connected.status')" :width="120"><template #cell="{record}">{{ t(record.published?'connected.published':'connected.unpublished') }}<span v-if="record.disabled"> · {{ t('dependencyGuard.disabled') }}</span></template></a-table-column>
-          <a-table-column :title="t('connected.actions')" :width="260" fixed="right"><template #cell="{record}"><div class="row-actions"><a-button type="text" @click="selected=record">{{ t('connected.detail') }}</a-button><a-button type="text" @click="create(record)">{{ t('connected.newVersion') }}</a-button><a-dropdown trigger="hover" position="br" popup-container="body" content-class="row-more-dropdown"><a-button size="mini" :aria-label="t('connected.more')"><IconMore /></a-button><template #content><a-doption v-if="!record.published" @click="publish=record">{{ t('connected.publish') }}</a-doption><a-doption v-if="record.published" @click="availability(record)">{{ t(record.disabled ? 'templates.enable' : 'templates.disable') }}</a-doption><a-doption v-else @click="deleting=record">{{ t('templates.delete') }}</a-doption></template></a-dropdown></div></template></a-table-column>
+          <a-table-column :title="t('connected.status')" :width="120"><template #cell="{record}">{{ t(record.published?'connected.published':'connected.unpublished') }}</template></a-table-column>
+          <a-table-column :title="t('connected.actions')" :width="260" fixed="right"><template #cell="{record}"><div class="row-actions"><a-button type="text" @click="selected=record">{{ t('connected.detail') }}</a-button><a-button type="text" @click="create(record)">{{ t('templates.copy') }}</a-button><a-dropdown trigger="hover" position="br" popup-container="body" content-class="row-more-dropdown"><a-button size="mini" :aria-label="t('connected.more')"><IconMore /></a-button><template #content><a-doption v-if="!record.published" @click="publish=record">{{ t('connected.publish') }}</a-doption><a-doption @click="deleting=record">{{ t('templates.delete') }}</a-doption></template></a-dropdown></div></template></a-table-column>
         </template><template #empty><a-empty :description="t('connected.empty')" /></template></a-table>
         <AppPagination v-model:current="page" v-model:page-size="size" :total="filtered.length" />
       </section>
     </template>
     <section v-else class="surface template-editor">
-      <div class="toolbar"><a-button :disabled="busy" @click="cancel">{{ t('connected.back') }}</a-button><a-button v-if="draft" type="primary" :loading="busy" @click="save">{{ t('connected.save') }}</a-button></div>
+      <AppDetailHeader :ancestor-back="cancel" :ancestor-label="t('templates.filling')" :current-label="t(draft ? 'templates.editTemplate' : 'templates.view')"><template #actions>
+        <a-button class="app-btn-neutral" :disabled="busy" @click="cancel">{{ t('designSystem.cancel') }}</a-button>
+        <a-button v-if="draft" type="primary" :loading="busy" @click="save">{{ t('connected.save') }}</a-button>
+        <template v-else-if="selected">
+          <a-button type="primary" :disabled="busy" @click="create(selected)">{{ t('templates.copy') }}</a-button>
+          <a-button v-if="!selected.published" class="app-btn-neutral" :disabled="busy" @click="publish=selected">{{ t('connected.publish') }}</a-button>
+          <a-button class="app-btn-neutral" status="danger" :disabled="busy" @click="deleting=selected">{{ t('templates.delete') }}</a-button>
+        </template>
+      </template></AppDetailHeader>
       <AppFormLayout v-if="draft"><a-form :model="draft" layout="vertical">
         <a-form-item v-for="key in ['templateId','revision','name'] as const" :key="key" required><template #label><AppFieldLabel :text="t(`connected.${key}`)" /></template><a-input v-model="draft[key]" :input-attrs="{'aria-label': t(`connected.${key}`)}" /></a-form-item>
         <a-form-item required><template #label><AppFieldLabel :text="t('connected.kind')" /></template><a-select v-model="draft.kind" @change="draft.referenceVersions = {}" :aria-label="t('connected.kind')"><a-option v-for="kind in kinds" :key="kind" :value="kind">{{ t(`connected.kinds.${kind}`) }}</a-option></a-select></a-form-item>

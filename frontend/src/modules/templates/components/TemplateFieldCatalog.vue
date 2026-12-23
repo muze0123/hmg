@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TemplateProcessingTimeline from './TemplateProcessingTimeline.vue';
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
@@ -12,9 +13,10 @@ import AppStatusTag from '../../../design/components/AppStatusTag.vue';
 import AppPagination from '../../../design/components/AppPagination.vue';
 import { ApiError, formats, kinds, request, type Format, type Kind, type TemplateVersion } from '../../../shared/api/hmg';
 import { usePendingChanges } from '../../../shared/api/usePendingChanges';
+import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import {
-  canEditExportTemplate, canReviewExportTemplate, changeExportTemplate, duplicateExportTemplateName,
+  canEditExportTemplate, canReviewExportTemplate, canWithdrawExportTemplate, copyExportTemplate, canDeleteExportTemplate, changeExportTemplate, duplicateExportTemplateName,
   exportTemplateActor, exportTemplateDrafts, exportTemplateFile, exportTemplateRegulation,
   fromExportTemplateDocument, listExportTemplateReviewers, loadExportTemplates, upsertExportTemplate,
   type ExportTemplateDraft,
@@ -60,9 +62,10 @@ const route = useRoute();
 const router = useRouter();
 const draftId = props.creating && typeof route.params.draftId === 'string' ? route.params.draftId : undefined;
 const editingDraft = ref(exportTemplateDrafts.value.find(draft => draft.id === draftId));
+watch(exportTemplateDrafts, rows => { if (draftId) editingDraft.value = rows.find(row => row.id === draftId); }, { deep: true });
 const mode = route.name === 'review-export-template' ? 'review' : route.name === 'view-export-template' ? 'view' : 'edit';
 const editable = computed(() => mode === 'edit' && (!draftId || Boolean(editingDraft.value && canEditExportTemplate(editingDraft.value))));
-const reviewable = computed(() => mode === 'review' && Boolean(editingDraft.value && canReviewExportTemplate(editingDraft.value)));
+const reviewable = computed(() => mode !== 'edit' && Boolean(editingDraft.value && canReviewExportTemplate(editingDraft.value)));
 const name = ref(editingDraft.value?.name ?? '');
 const validated = ref(false);
 const requiresFile = ref(false);
@@ -90,7 +93,7 @@ const fileBusy = ref(false);
 const history = computed(() => {
   const record = editingDraft.value;
   if (!record) return [];
-  if (record.history?.length) return [...record.history].reverse();
+  if (record.history?.length) return [...record.history];
   return record.createdAt ? [{ action: 'draft', actor: record.createdBy, time: record.createdAt, opinion: null }] : [];
 });
 const fileName = computed(() => removedFile.value ? '' : selectedFile.value?.name ?? editingDraft.value?.fileName ?? '');
@@ -365,6 +368,7 @@ async function saveDraft(submit = false) {
         status: submit ? 'REVIEWING' : 'DRAFT',
         reviewer: selectedReviewer,
         opinion: null,
+        submitter: submit ? exportTemplateActor.value : previous?.submitter,
         createdBy: previous?.createdBy ?? exportTemplateActor.value,
         createdAt: previous?.createdAt ?? now,
         updatedBy: exportTemplateActor.value,
@@ -385,7 +389,30 @@ async function saveDraft(submit = false) {
   await router.push({ name: 'export-templates' });
 }
 
+const detailConfirmation = ref<'withdraw' | 'delete'>();
+async function confirmDetailAction() {
+  const action = detailConfirmation.value;
+  if (!action || !editingDraft.value || saving.value) return;
+  if (action === 'withdraw' ? !canWithdrawExportTemplate(editingDraft.value) : !canDeleteExportTemplate(editingDraft.value)) return;
+  saving.value = true;
+  try {
+    await changeExportTemplate(editingDraft.value, action);
+    detailConfirmation.value = undefined; saved.value = true;
+    Message.success(t(`templateExport.actionResult.${action}`));
+    if (action === 'delete') await router.push({ name: 'export-templates' });
+    else editingDraft.value = exportTemplateDrafts.value.find(row => row.id === draftId);
+  } catch { Message.error(t('templateExport.actionFailed')); } finally { saving.value = false; }
+}
+const decision = ref<'approve' | 'reject'>();
+const approvalError = ref(false);
+function openDecision(action: 'approve' | 'reject') { opinion.value = ''; decision.value = action; approvalError.value = false; nextTick(() => document.getElementById('export-approval-opinion')?.focus()); }
+async function copyDetail() {
+  if (!editingDraft.value) return;
+  try { const copy = await copyExportTemplate(editingDraft.value); await router.push({name:'edit-export-template',params:{draftId:copy.id}}); }
+  catch { Message.error(t('templateExport.actionFailed')); }
+}
 async function review(action: 'approve' | 'reject') {
+  if (!opinion.value.trim() || Array.from(opinion.value).length > 200) { approvalError.value = true; nextTick(() => document.getElementById('export-approval-opinion')?.focus()); return; }
   if (!reviewable.value || !editingDraft.value || saving.value) return;
   saving.value = true;
   try {
@@ -396,7 +423,9 @@ async function review(action: 'approve' | 'reject') {
     return;
   } finally { saving.value = false; }
   Message.success(t(`templateExport.actionResult.${action}`));
-  await router.push({ name: 'export-templates' });
+  decision.value = undefined; opinion.value = '';
+  editingDraft.value = exportTemplateDrafts.value.find(row => row.id === draftId);
+  await router.replace({name:'view-export-template',params:{draftId}});
 }
 
 function applyQuery() {
@@ -496,39 +525,49 @@ async function copyMarker(marker: string) {
 
 <template>
   <div class="catalog">
+    <a-modal :visible="!!decision" :width="560" :title="t(decision === 'approve' ? 'sections.pass' : 'sections.reject')" :mask-closable="false" :esc-to-close="!saving" :closable="!saving" @cancel="!saving && (decision = undefined)">
+      <a-form :model="{ opinion }" layout="vertical"><a-form-item required :validate-status="approvalError ? 'error' : undefined" :help="approvalError ? t('sections.required') : undefined">
+        <template #label><AppFieldLabel as="label" for="export-approval-opinion" :text="t(decision === 'approve' ? 'sections.note' : 'sections.rejectReason')" /></template>
+        <a-textarea v-model="opinion" :textarea-attrs="{id:'export-approval-opinion','aria-required':true,'aria-invalid':approvalError}" :max-length="200" show-word-limit :disabled="saving" :auto-size="{minRows:4,maxRows:8}" @input="approvalError = false" />
+      </a-form-item></a-form>
+      <template #footer><a-space><a-button class="app-btn-neutral" :disabled="saving" @click="decision = undefined">{{ t('sections.cancel') }}</a-button><a-button type="primary" :loading="saving" @click="decision && review(decision)">{{ t('designSystem.confirm') }}</a-button></a-space></template>
+    </a-modal>
     <AppDetailHeader
       v-if="creating"
       ancestor-to="/templates/export"
       :ancestor-label="t('templateExport.title')"
       :current-label="t(mode === 'review' ? 'templates.approve' : mode === 'view' ? 'templates.view' : draftId ? 'templateExport.edit' : 'templateExport.new')"
     >
-      <template v-if="!missingDraft && mode !== 'view'" #actions>
-        <a-button class="app-btn-neutral" :disabled="saving" @click="router.push({ name: 'export-templates' })">{{ t(editable || reviewable ? 'designSystem.cancel' : 'connected.back') }}</a-button>
+      <template v-if="!missingDraft && (editable || reviewable || (mode !== 'edit' && editingDraft && (canEditExportTemplate(editingDraft) || canWithdrawExportTemplate(editingDraft) || canDeleteExportTemplate(editingDraft))))" #actions>
+        <a-button class="app-btn-neutral" :disabled="saving" @click="router.push({ name: 'export-templates' })">{{ t('designSystem.cancel') }}</a-button>
         <template v-if="editable">
           <a-button class="app-btn-neutral" :loading="saving && !requiresFile" :disabled="saving || loading || failed || checkingWord" @click="saveDraft()">{{ t('templateExport.saveDraft') }}</a-button>
           <a-button type="primary" :loading="saving && requiresFile" :disabled="saving || loading || failed || checkingWord || loadingReviewers" @click="saveDraft(true)">{{ t('templateExport.submit') }}</a-button>
         </template>
+        <a-button v-if="mode !== 'edit' && editingDraft && canWithdrawExportTemplate(editingDraft)" class="app-btn-neutral" :disabled="saving" @click="detailConfirmation='withdraw'">{{ t('taskWithdrawal.action') }}</a-button>
+
+        <a-button v-if="mode !== 'edit' && editingDraft" class="app-btn-neutral" :disabled="saving" @click="copyDetail">{{ t('templates.copy') }}</a-button>
+        <a-button v-if="mode !== 'edit' && editingDraft && canDeleteExportTemplate(editingDraft)" class="app-btn-neutral" status="danger" :disabled="saving" @click="detailConfirmation='delete'">{{ t('templates.delete') }}</a-button>
+        <a-button v-if="mode !== 'edit' && editingDraft && canEditExportTemplate(editingDraft)" type="primary" :disabled="saving" @click="router.push({ name:'edit-export-template', params:{draftId:editingDraft.id} })">{{ t('templates.edit') }}</a-button>
         <template v-if="reviewable">
-          <a-button status="danger" :disabled="saving || loading || failed" @click="review('reject')">{{ t('templateExport.reject') }}</a-button>
-          <a-button type="primary" :loading="saving" :disabled="loading || failed" @click="review('approve')">{{ t('connected.approve') }}</a-button>
+          <a-button status="danger" :disabled="saving || loading || failed" @click="openDecision('reject')">{{ t('vehicle.reject') }}</a-button>
+          <a-button type="primary" :loading="saving" :disabled="loading || failed" @click="openDecision('approve')">{{ t('vehicle.pass') }}</a-button>
         </template>
       </template>
     </AppDetailHeader>
+    <ConfirmDialog :visible="!!detailConfirmation" :title="t(detailConfirmation === 'withdraw' ? 'taskWithdrawal.confirm' : 'templates.deleteTitle', { name: editingDraft?.name || '' })" :ok-loading="saving" :dismissible="!saving" @update:visible="!$event && (detailConfirmation=undefined)" @confirm="confirmDetailAction" />
     <section v-if="missingDraft" class="catalog-panel">
       <a-empty :description="t('templateExport.draftMissing')" />
     </section>
     <template v-else>
-      <a-alert v-if="creating && mode === 'edit' && editingDraft?.status === 'REJECTED'" type="warning">
-        <template #title>{{ t('vehicleApproval.reason') }}</template>
-        <div class="event-comment">{{ editingDraft.opinion?.trim() || t('templateExport.noRejectionReason') }}</div>
-      </a-alert>
+      <RejectionNotice v-if="creating && editingDraft" :status="editingDraft.status" :reason="editingDraft.opinion" />
       <form
         ref="editor"
         class="catalog-panel"
         @submit.prevent="creating ? undefined : applyQuery()"
       >
         <AppListToolbar v-if="creating" class="detail-block-header" :title="t('templateExport.configuration')" />
-        <div :class="creating ? ['detail-fields', { 'view-fields': !editable }] : 'app-filter-strip'">
+        <div :class="creating ? ['detail-fields', { 'view-fields': !editable, 'detail-summary': mode === 'view' }] : 'app-filter-strip'">
           <div v-if="creating" class="app-filter-unit" :data-invalid="validated && (!name.trim() || duplicateName)">
             <div class="detail-label">
               <span v-if="editable" class="required-mark" aria-hidden="true">*</span>
@@ -754,24 +793,13 @@ async function copyMarker(marker: string) {
           {{ fileError || (incompatibleMarker ? t('templateExport.wordUnknownMarker', { marker: incompatibleMarker }) : t('templateExport.wordRequired')) }}
         </p>
       </section>
-      <section v-if="reviewable || (creating && mode !== 'edit' && editingDraft?.opinion)" class="catalog-panel">
+      <section v-if="creating && mode !== 'edit' && editingDraft?.opinion" class="catalog-panel">
         <AppListToolbar class="detail-block-header" :title="t('templateExport.reviewOpinion')" />
-        <a-textarea v-if="reviewable" v-model="opinion" class="review-opinion-input" :placeholder="t('templateExport.enterOpinion')" allow-clear :textarea-attrs="{ 'aria-label': t('templateExport.reviewOpinion') }" :max-length="500" show-word-limit />
-        <p v-else class="review-opinion-text app-detail-value">{{ editingDraft?.opinion }}</p>
+        <p class="review-opinion-text app-detail-value">{{ editingDraft?.opinion }}</p>
       </section>
       <section v-if="creating && mode !== 'edit' && editingDraft" class="catalog-panel" :aria-label="t('certificateLibrary.timeline')">
         <AppListToolbar class="detail-block-header" :title="t('certificateLibrary.timeline')" />
-        <a-empty v-if="!history.length" :description="t('certificateLibrary.noTimeline')" />
-        <a-timeline v-else class="processing-timeline">
-          <a-timeline-item v-for="(event, index) in history" :key="index">
-            <div class="timeline-heading">
-              <strong>{{ t(`templateExport.historyAction.${event.action}`) }}</strong>
-              <time :datetime="event.time">{{ eventTime(new Date(event.time)) }}</time>
-            </div>
-            <p>{{ t('certificateLibrary.eventDescription', { actor: event.actor ?? '—', action: t(`templateExport.historyAction.${event.action}`), name }) }}</p>
-            <p v-if="event.opinion" class="event-comment">{{ t('certificateLibrary.eventOpinion', { comment: event.opinion }) }}</p>
-          </a-timeline-item>
-        </a-timeline>
+        <TemplateProcessingTimeline :events="history" :name="name" :reviewer="editingDraft.reviewer" />
       </section>
     </template>
     <DocumentPreviewDialog v-if="previewFile" v-model:visible="previewVisible" :file="previewFile" />
@@ -902,6 +930,16 @@ async function copyMarker(marker: string) {
 }
 .view-fields .app-filter-unit > :first-child { flex: none; }
 .view-fields .app-filter-unit > :last-child { min-width: 0; }
+.detail-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 900px) {
+  .detail-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .detail-summary { grid-template-columns: minmax(0, 1fr); }
+}
 .detail-fields :deep(.arco-select),
 .detail-fields :deep(.arco-input-wrapper) { width: 100%; }
 
@@ -915,9 +953,6 @@ async function copyMarker(marker: string) {
 }
 
 .catalog :deep(.arco-select-view-input-hidden) { max-inline-size: 0; }
-.app-filter-strip :deep(.app-filter-control:not(.arco-select-view-disabled) .arco-select-view-input::placeholder) {
-  color: var(--color-text-1);
-}
 
 .catalog-table {
   min-width: 0;

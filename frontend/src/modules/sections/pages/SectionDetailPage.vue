@@ -1,35 +1,62 @@
 <script setup lang="ts">
+import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
 import TaskPauseNotice from '../../projects/components/TaskPauseNotice.vue';
 import { computed, nextTick, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Message } from '@arco-design/web-vue';
 import AppDetailHeader from '../../../design/components/AppDetailHeader.vue';
+import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
+import { sectionActions } from '../data/actions';
 import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
 import SubtaskInformation from '../components/SubtaskInformation.vue';
+import SectionExecutionDrawer from '../components/SectionExecutionDrawer.vue';
 import TaskDetailSection from '../../projects/components/TaskDetailSection.vue';
 import { projects, MOCK_CURRENT_USER } from '../../projects/data/projects';
-import { childLocked } from '../../projects/data/suspension';
+import { childDisplayStatus, childLocked } from '../../projects/data/suspension';
 import { items } from '../data/items';
 import { syncConfiguredVehicles } from '../../vehicle/data/execution';
 import { syncExecutionSections } from '../../task-execution/data/workspace';
 import { syncTechnicalSections } from '../../technical/data/technical';
-import { approveSection, rejectSection } from '../data/execution';
+import { approveSection, rejectSection, taskCode, withdrawSection } from '../data/execution';
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
 const item = computed(() => items.find(row => row.id === String(route.params.id)));
 const parent = computed(() => projects.value.find(row => row.id === item.value?.project));
+const rejectionReason = computed(() => {
+  const section = item.value;
+  if (!section) return undefined;
+  return [...(parent.value?.history ?? [])].reverse().find(event =>
+    event.action === 'reject' && event.taskCodes.includes(taskCode(section.type))
+    && (!event.sourceId || event.sourceId === section.id))?.comment;
+});
 // Load the same linked execution fixtures used by the filling pages on direct detail visits.
 syncConfiguredVehicles();
 syncTechnicalSections();
 for (const module of ['testing', 'reports', 'certificates'] as const) syncExecutionSections(module);
-/** 审批模式（2026-12-17 用户裁决 + 三轮修复）：`?action=review`、分项为审批中且**当前用户为该分项审批人**时
- *  渲染审批操作栏；对齐主任务 `TaskExecutionPage`（同样校验 reviewer），执行人构造审批链接不再能自批自过。 */
-const reviewing = computed(() =>
-  !!item.value && route.query.action === 'review' && item.value.status === 'reviewing'
-  && item.value.reviewer === MOCK_CURRENT_USER.accountId
-  && !childLocked(item.value.project, item.value.status));
+/** 审批操作（2026-12-17 用户裁决 + 三轮修复；2026-12-18 与主任务对齐：不限进入方式）：
+ *  分项为审批中且**当前用户为该分项审批人**时渲染审批操作栏——经列表【审批】(?action=review)
+ *  与经任务编号 / 【详情】直接进入同一详情页均显示，操作完全一致；对齐主任务 `TaskExecutionPage`，
+ *  执行人构造审批链接不再能自批自过。 */
+const availableActions = computed(() => item.value ? sectionActions(item.value) : []);
+const reviewing = computed(() => availableActions.value.includes('review'));
+const pending = computed(() => availableActions.value.some(action => action === 'execute' || action === 'edit'));
+const withdrawalVisible = ref(false);
+function confirmWithdrawal() {
+  if (!item.value || !availableActions.value.includes('withdraw') || busy.value) return;
+  busy.value = true;
+  try {
+    if (!withdrawSection(item.value.id)) { Message.warning(t('taskWithdrawal.changed')); return; }
+    withdrawalVisible.value = false;
+    Message.success(t('taskWithdrawal.success'));
+  } finally { busy.value = false; }
+}
+const executionOpen = ref(route.query.action === 'execute' && pending.value);
+function openExecution() {
+  if (!pending.value || !item.value) return;
+  executionOpen.value = true;
+}
 const approval = ref<'completed' | 'rejected'>();
 const opinion = ref('');
 const opinionError = ref(false);
@@ -67,21 +94,28 @@ async function confirmApproval() {
       :current-label="t('sections.detail')"
       :nav-aria-label="t('sections.detailBreadcrumb')"
     >
-      <!-- 审批操作（2026-12-17 用户二次裁决 + 三次裁决）：三键放顶部操作区块内居右；
-           取消 = 关闭详情页返回上一层级（分项管理列表），非留在本页切只读态。 -->
-      <template v-if="reviewing" #actions>
-        <a-button class="app-btn-neutral" :disabled="busy" @click="router.push('/sections')">{{ t('sections.cancel') }}</a-button>
-        <a-button class="app-btn-neutral" :disabled="busy" @click="openApproval('rejected')">{{ t('sections.reject') }}</a-button>
-        <a-button type="primary" :loading="busy" @click="openApproval('completed')">{{ t('sections.pass') }}</a-button>
+      <template v-if="availableActions.length || (item && childDisplayStatus(item.project, item.status) === 'withdrawn')" #actions>
+        <a-space>
+          <a-button class="app-btn-neutral" :disabled="busy" @click="router.push('/sections')">{{ t('sections.cancel') }}</a-button>
+          <a-button v-if="availableActions.includes('withdraw')" class="app-btn-neutral" :disabled="busy" @click="withdrawalVisible = true">{{ t('taskWithdrawal.action') }}</a-button>
+          <a-button v-if="reviewing" class="app-btn-neutral" :disabled="busy" @click="openApproval('rejected')">{{ t('sections.reject') }}</a-button>
+          <a-button v-if="reviewing" type="primary" :loading="busy" @click="openApproval('completed')">{{ t('sections.pass') }}</a-button>
+          <a-button v-if="pending" type="primary" :disabled="busy" @click="openExecution">{{ t(availableActions.includes('edit') ? 'projects.edit' : 'projects.execute') }}</a-button>
+        </a-space>
       </template>
     </AppDetailHeader>
+    <ConfirmDialog v-model:visible="withdrawalVisible" :title="t('taskWithdrawal.childConfirm', { name: item?.name || '' })" :description="t('taskWithdrawal.childDescription')" :ok-loading="busy" @confirm="confirmWithdrawal" />
     <template v-if="item && parent"><TaskPauseNotice :project="item.project" :status="item.status" />
+      <RejectionNotice :status="childDisplayStatus(item.project, item.status) === 'rejected' ? item.status : undefined" :reason="rejectionReason" />
       <TaskDetailSection :record="parent" block="task" />
+      <TaskDetailSection :record="parent" block="vehicles" />
       <TaskDetailSection :record="parent" block="sections" :section-code="item.type" />
       <SubtaskInformation :project="parent" :section="item" />
       <TaskDetailSection :record="parent" block="timeline" />
     </template>
     <section v-else class="detail-block"><a-empty :description="t('sections.missing')" /></section>
+    <!-- 各分项的执行与编辑均打开分项配置抽屉；车型配置在此分配标签负责人。 -->
+    <SectionExecutionDrawer v-if="executionOpen && item" v-model:visible="executionOpen" :item="item" />
     <!-- 审批意见弹窗：通过填审批意见，驳回填驳回理由，必填 ≤200 字。 -->
     <a-modal :visible="!!approval" :width="560" :title="approvalTitle" :mask-closable="false" :esc-to-close="!busy" :closable="!busy" @cancel="closeApproval">
       <a-form :model="{ opinion }" layout="vertical">

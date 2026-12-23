@@ -20,6 +20,10 @@ syncConfiguredVehicles(); syncTechnicalSections();
 for (const module of ['testing', 'reports', 'certificates'] as const) syncExecutionSections(module);
 const sections = computed(() => props.section ? [props.section] : props.project.subTasks.flatMap(task =>
   items.filter(section => section.project === props.project.id && task.code === (section.type === 'test' ? 'testing' : section.type))));
+/** 子项由分项执行提交后下发（PRD 3.4.2）：待处理 / 待提交分项尚无子项执行记录，
+ *  不展示模版信息与状态，统一显示空态；避免把未下发配置误呈现为已下发子任务。 */
+const dispatchedSections = computed(() => sections.value.filter(section =>
+  section.executionSubmitted && !['pending', 'submitting'].includes(section.status)));
 function vehicleRows() {
   const execution = vehicleRecords.value.find(task => task.projectId === props.project.id);
   if (!execution) return [];
@@ -30,7 +34,7 @@ function vehicleRows() {
     status: childDisplayStatus(props.project.id, execution.status) }];
 }
 const rows = computed(() => {
-  const result = sections.value.flatMap(section => {
+  const result = dispatchedSections.value.flatMap(section => {
   const code = section.type === 'test' ? 'testing' : section.type;
   if (code === 'vehicle') return vehicleRows();
   return (section.entries ?? []).map(entry => {
@@ -48,10 +52,10 @@ const rows = computed(() => {
   });
   });
   // Vehicle execution is created directly by the main task and may have no separate Item row.
-  if (!props.section && props.project.subTasks.some(task => task.code === 'vehicle') && !sections.value.some(section => section.type === 'vehicle')) result.unshift(...vehicleRows());
+  if (!props.section && props.project.subTasks.some(task => task.code === 'vehicle') && !dispatchedSections.value.some(section => section.type === 'vehicle')) result.unshift(...vehicleRows());
   return result;
 });
-const showExternalReview = computed(() => sections.value.some(section => section.type === 'technical'));
+const showExternalReview = computed(() => dispatchedSections.value.some(section => section.type === 'technical'));
 const templateLabel = computed(() => props.section ? t(`sectionExecution.templates.${props.section.type}`) : t('executionTable.template'));
 function progressText(value: { completed: number; total: number; percent: number }) {
   return `${value.completed}/${value.total} · ${formatPercentage(value.percent)}`;

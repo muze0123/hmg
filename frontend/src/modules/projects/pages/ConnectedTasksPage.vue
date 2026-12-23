@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Message } from '@arco-design/web-vue';
+import AppDetailHeader from '../../../design/components/AppDetailHeader.vue';
 import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
 import AppFormLayout from '../../../design/components/AppFormLayout.vue';
 import AppListToolbar from '../../../design/components/AppListToolbar.vue';
@@ -29,6 +31,7 @@ function nodeDisplayState(view:TaskView,node:TaskNode):string {
   if(nodeLocked(view,node)) return 'WITHDRAWN';
   return nodeReturnedFromReview(view,node) ? 'ACTIVE' : node.state;
 }
+const nodeVoided=computed(()=>!!task.value&&!!node.value&&node.value.level!=='MAIN'&&(node.value.state==='VOIDED'||task.value.task.root.state==='VOIDED'));
 const nodeReadonly=computed(()=>!!task.value&&!!node.value&&nodeLocked(task.value,node.value));
 const keyword=ref(''); const applied=ref(''); const page=ref(1); const size=ref(10);
 const values=ref<Record<string,unknown>>({}); const initial=ref(''); const errors=ref<{path:string;code:string}[]>([]);
@@ -39,6 +42,13 @@ const node=computed(()=>{
   if (!task.value) return undefined;
   function find(current:TaskNode):TaskNode|undefined { if(current.id===route.query.node)return current; for(const child of current.children){const found=find(child);if(found)return found;} }
   return find(task.value.task.root)||task.value.task.root;
+});
+const rejectionReason = computed(() => {
+  const current = node.value;
+  if (!current || !task.value) return undefined;
+  return [...task.value.task.history].reverse().find(event => event.nodeId === current.id
+    && (event.round ?? 1) === (current.approvalRound ?? 1)
+    && (event.action === 'REJECT' || event.action === 'PLATFORM_REJECT'))?.comment;
 });
 const dirty=computed(()=>creating.value ? !!name.value||!!workflow.value||!!reviewer.value : !!node.value&&(JSON.stringify(values.value)!==initial.value || JSON.stringify({vehicle:vehicle.value,configs:configs.value})!==initialConfig.value));
 const leave=usePendingChanges(dirty,busy);
@@ -79,7 +89,7 @@ const dependencyNotice = computed(() => t('dependencyGuard.blocked', { sources: 
 function referenceValue(source: TaskNode, key: string) { try { const value = JSON.parse(source.valuesJson)[key]; return value === undefined || value === null || value === '' ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value); } catch { return '—'; } }
 const mayFill=computed(()=>dependenciesReady.value&&!nodeReadonly.value&&executor.value&&node.value?.level==='SUBTASK'&&['ACTIVE','REJECTED','SUBMITTING','WITHDRAWN'].includes(node.value.state));
 const mayConfigure=computed(()=>!nodeReadonly.value&&executor.value&&node.value?.level!=='SUBTASK'&&(node.value?.state==='PENDING'||node.value?.level==='MAIN'&&node.value?.state==='WITHDRAWN'));
-const mayReview=computed(()=>dependenciesReady.value&&!nodeReadonly.value&&node.value?.state==='REVIEWING'&&node.value.reviewers[node.value.reviewStep]===currentApiUser.value);
+const mayReview=computed(()=>!nodeReadonly.value&&node.value?.state==='REVIEWING'&&node.value.reviewers[node.value.reviewStep]===currentApiUser.value);
 function resetNode() {
   values.value=JSON.parse(node.value?.valuesJson||'{}'); initial.value=JSON.stringify(values.value); errors.value=[];
   configs.value=node.value?.level==='MAIN'?node.value.children.map(child=>({kind:child.kind!,regulationId:child.regulationId||'',templateVersionId:child.templateVersionId||'',executor:child.executor,reviewer:child.reviewers.join(',')})):[]; vehicle.value=task.value?.task.vehicleId||''; initialConfig.value=JSON.stringify({vehicle:vehicle.value,configs:configs.value});
@@ -144,6 +154,7 @@ async function configure() {
 }
 async function action(action:'save'|'submit'|'approve'|'reject'|'withdraw') {
   if(busy.value||!task.value||!node.value)return;
+  if ((action==='approve'||action==='reject') && !dependenciesReady.value) { Message.warning(dependencyNotice.value); return; }
   if(nodeReadonly.value) { Message.warning(t('taskWithdrawal.disabled')); return; }
   if(action==='reject'&&!opinion.value.trim()){Message.error(t('connected.required'));return;}
   busy.value=true;errors.value=[];
@@ -169,8 +180,15 @@ function fieldErrors(id:string) { return errors.value.filter(error=>error.path==
     </template>
     <section v-else class="surface"><div class="toolbar"><a-button @click="cancelCreate">{{ t('connected.back') }}</a-button><a-button type="primary" :loading="busy" @click="createTask">{{ t('connected.create') }}</a-button></div><AppFormLayout><a-form :model="{name,workflow,reviewer}" layout="vertical"><a-form-item required><template #label><AppFieldLabel :text="t('connected.name')" /></template><a-input v-model="name" :input-attrs="{'aria-label': t('connected.name')}" /></a-form-item><a-form-item required><template #label><AppFieldLabel :text="t('connected.workflow')" /></template><a-input v-model="workflow" :input-attrs="{'aria-label': t('connected.workflow')}" /></a-form-item><a-form-item required><template #label><AppFieldLabel :text="t('connected.reviewers')" /></template><a-input v-model="reviewer" :input-attrs="{'aria-label': t('connected.reviewers')}" /></a-form-item></a-form></AppFormLayout></section>
   </template>
-  <section v-else-if="node" class="surface"><a-alert v-if="nodeReadonly" type="warning">{{ t('taskWithdrawal.notice') }} <router-link :to="`/projects/${task.id}`">{{ t('taskWithdrawal.parent') }}</router-link></a-alert>
-    <div class="toolbar"><a-button :disabled="busy" @click="router.push('/projects')">{{ t('connected.back') }}</a-button><a-button :disabled="busy||dirty" @click="load">{{ t('connected.refresh') }}</a-button><TaskExportDialog v-if="node.level==='SUBTASK' && node.state==='COMPLETED'" :source="exportSource(task.id, node)" /></div>
+  <section v-else-if="node" class="surface"><a-alert v-if="nodeVoided || nodeReadonly" type="warning">{{ t(nodeVoided ? 'taskWithdrawal.voidedNotice' : 'taskWithdrawal.notice') }} <router-link :to="`/projects/${task.id}`" target="_blank" rel="noopener noreferrer">{{ t('taskWithdrawal.parent') }}</router-link></a-alert>
+    <AppDetailHeader ancestor-to="/projects" :ancestor-label="t('projects.title')" :current-label="t('connected.detail')">
+      <template v-if="mayFill || mayReview || (executor && node.state === 'REVIEWING' && !nodeReadonly) || (executor && (node.state === 'REJECTED' || node.reworkRequired) && node.level !== 'SUBTASK') || (node.level === 'SUBTASK' && node.state === 'COMPLETED')" #actions><a-space>
+        <a-button class="app-btn-neutral" :disabled="busy" @click="router.push(scope === 'SECTION' ? '/sections' : scope === 'SUBTASK' ? `/tasks/${route.path.split('/')[2]}` : '/projects')">{{ t('designSystem.cancel') }}</a-button>
+    <a-button v-if="executor && node.state==='REVIEWING' && !nodeReadonly" :disabled="busy" @click="withdrawVisible=true">{{ t('taskWithdrawal.action') }}</a-button><template v-if="mayFill"><a-button :loading="busy" @click="action('save')">{{ t('connected.save') }}</a-button><a-button type="primary" :disabled="busy" @click="confirmation='submit'">{{ t('connected.submit') }}</a-button></template><a-button v-if="executor&&(node.state==='REJECTED'||node.reworkRequired)&&node.level!=='SUBTASK'" type="primary" @click="confirmation='submit'">{{ t('connected.submit') }}</a-button><template v-if="mayReview"><a-button class="app-btn-neutral" :disabled="busy || !dependenciesReady" @click="confirmation='reject'">{{ t('vehicle.reject') }}</a-button><a-button type="primary" :disabled="busy || !dependenciesReady" @click="confirmation='approve'">{{ t('vehicle.pass') }}</a-button></template><TaskExportDialog v-if="node.level==='SUBTASK' && node.state==='COMPLETED'" :source="exportSource(task.id, node)" />
+      </a-space></template>
+    </AppDetailHeader>
+    <RejectionNotice :status="nodeDisplayState(task, node)" :reason="rejectionReason" />
+    <div class="toolbar"><a-button :disabled="busy||dirty" @click="load">{{ t('connected.refresh') }}</a-button></div>
     <AppListToolbar :title="task.task.name" :summary="t(`connected.states.${nodeDisplayState(task,node)}`)" />
     <nav class="node-navigation"><a-button :type="node.id===task.id?'primary':'secondary'" @click="selectNode(task.id)">{{ t('connected.main') }}</a-button><template v-for="section in task.task.root.children" :key="section.id"><a-button @click="selectNode(section.id)">{{ t(`connected.kinds.${section.kind}`) }}</a-button><a-button v-for="child in section.children" :key="child.id" @click="selectNode(child.id)">{{ child.regulationId||t('connected.kinds.VEHICLE') }} · {{ child.templateSnapshot?.name }}</a-button></template></nav>
     <TaskInformationSection v-if="scope==='SUBTASK'"><dl class="summary"><div><dt>{{ t('connected.executor') }}</dt><dd>{{ node.executor }}</dd></div><div><dt>{{ t('connected.reviewers') }}</dt><dd>{{ node.reviewers.join(' / ') }}</dd></div><div v-if="node.templateSnapshot"><dt>{{ t('connected.revision') }}</dt><dd>{{ node.templateSnapshot.name }} · {{ node.templateSnapshot.revision }}</dd></div></dl></TaskInformationSection>
@@ -189,7 +207,7 @@ function fieldErrors(id:string) { return errors.value.filter(error=>error.path==
       <template v-if="reference.ready"><section v-for="source in reference.sources" :key="source.id"><p>{{ source.templateSnapshot?.name }} · {{ source.templateSnapshot?.revision }}</p><dl><template v-for="field in source.templateSnapshot?.fields" :key="field.id"><dt>{{ field.label }}</dt><dd>{{ referenceValue(source, field.id) }}</dd></template></dl></section></template>
       <p v-else>{{ t('executionWorkspace.sourcePending') }}</p>
     </TaskInformationSection>
-    <div class="toolbar"><a-button v-if="executor && node.state==='REVIEWING' && !nodeReadonly" :disabled="busy" @click="withdrawVisible=true">{{ t('taskWithdrawal.action') }}</a-button><template v-if="mayFill"><a-button :loading="busy" @click="action('save')">{{ t('connected.save') }}</a-button><a-button type="primary" :disabled="busy" @click="confirmation='submit'">{{ t('connected.submit') }}</a-button></template><a-button v-if="executor&&(node.state==='REJECTED'||node.reworkRequired)&&node.level!=='SUBTASK'" type="primary" @click="confirmation='submit'">{{ t('connected.submit') }}</a-button><template v-if="mayReview"><a-button status="danger" @click="confirmation='reject'">{{ t('connected.reject') }}</a-button><a-button type="primary" @click="confirmation='approve'">{{ t('connected.approve') }}</a-button></template></div>
+
     <template v-if="scope!=='SUBTASK' || route.params.mode!=='execute'"><h2>{{ t('connected.history') }}</h2><ol><li v-for="(event,index) in task.task.history.filter(item=>item.nodeId===node!.id)" :key="index">{{ t('dependencyGuard.round', { count: event.round || 1 }) }} · {{ event.time }} · {{ event.actor }} · {{ t(`connected.events.${event.action}`) }} <span v-if="event.comment">· {{ event.comment }}</span></li></ol></template>
   </section>
   </a-spin>

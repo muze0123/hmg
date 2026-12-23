@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { snapshotReferences, dependencySources, pendingDependencies, registerDependencyProvider, startExecutionRound, invalidateDependents, requireWritablePrevious } from '../src/shared/executionDependencies.ts';
+import { appendReview, snapshotReferences, dependencySources, pendingDependencies, registerDependencyProvider, startExecutionRound, invalidateDependents, requireWritablePrevious } from '../src/shared/executionDependencies.ts';
 const template = (id, type, extra = {}) => ({ id, type, version: 'V1', status: 'completed', entries: [], ...extra });
 const record = (id, binding, extra = {}) => ({ id, name: id, template: binding.id, version: binding.version, templateSnapshot: binding, project: 'P1', regulation: 'LAW1', status: 'completed', entries: [], reviews: [{ result: 'completed', opinion: 'Approved', time: 'old' }], reviewedAt: 'old', actual: 'old', ...extra });
 test('reference versions are pinned and cycles are rejected', () => {
@@ -63,4 +63,64 @@ test('an old editor cannot overwrite a reopened round after its source becomes a
  const stale = {...current,approvalRound:2};
  assert.throws(()=>requireWritablePrevious(current,stale),/round changed/);
  assert.doesNotThrow(()=>requireWritablePrevious(current,{...current,status:'reviewing'}));
+});
+
+test('unfinished upstream chains block filling and submission even if an intermediate record claims completion', async () => {
+  const { requireDependencies } = await import('../src/shared/executionDependencies.ts');
+  const vehicleTemplate = template('GATE-VEHICLE', 'vehicle');
+  const technicalTemplate = snapshotReferences(template('GATE-TECH', 'technical', { refVehicle: vehicleTemplate.id }), [vehicleTemplate]);
+  const testTemplate = snapshotReferences(template('GATE-TEST', 'testing', { refTechnical: technicalTemplate.id }), [technicalTemplate, vehicleTemplate]);
+  const vehicle = record('GATE-V', vehicleTemplate, { status: 'reviewing' });
+  const technical = record('GATE-T', technicalTemplate);
+  const target = record('GATE-TEST-TASK', testTemplate, { status: 'pending' });
+  const vehicles = [vehicle];
+  registerDependencyProvider('vehicle', { rows: () => vehicles, reset: () => {} });
+  registerDependencyProvider('technical', { rows: () => [technical], reset: () => {} });
+  assert.deepEqual(pendingDependencies(target), ['refTechnical']);
+  assert.throws(() => requireDependencies(target), /not approved/);
+  vehicle.status = 'completed';
+  assert.deepEqual(pendingDependencies(target), []);
+  assert.doesNotThrow(() => requireDependencies(target));
+  vehicles.push({ ...vehicle, id: 'GATE-V-DUPLICATE' });
+  assert.throws(() => requireDependencies(target), /not approved/);
+  vehicles.splice(0);
+  assert.throws(() => requireDependencies(target), /not approved/);
+});
+
+test('approval history is append-only across rework rounds', () => {
+ const task = record('ROUND-TASK', template('ROUND','technical'), { reviews: [] });
+ appendReview(task,{ actor:'李四', opinion:'第 1 轮通过', result:'completed', time:'old' });
+ startExecutionRound(task);
+ appendReview(task,{ actor:'王五', opinion:'第 2 轮驳回', result:'rejected', time:'now' });
+ assert.equal(task.approvalRound,2);
+ assert.equal(task.reviewedAt,'');
+ assert.equal(task.actual,'');
+ assert.deepEqual(task.reviews.map(row=>row.round),[1,2]);
+ assert.deepEqual(task.reviews.map(row=>row.opinion),['第 1 轮通过','第 2 轮驳回']);
+});
+test('only the current round approval can aggregate a section forward', async () => {
+ const { hasApprovedReview } = await import('../src/shared/executionDependencies.ts');
+ const task = record('CURRENT-ROUND', template('CR','testing'), { reviews: [], approvalRound: 1 });
+ appendReview(task,{ actor:'李四', opinion:'第 1 轮通过', result:'completed', time:'old' });
+ assert.equal(hasApprovedReview(task), true);
+ startExecutionRound(task);
+ appendReview(task,{ actor:'王五', opinion:'第 2 轮待处理', result:'pending', time:'now' });
+ assert.equal(hasApprovedReview(task), false);
+ appendReview(task,{ actor:'李四', opinion:'第 2 轮通过', result:'completed', time:'now' });
+ assert.equal(hasApprovedReview(task), true);
+});
+test('rework started by a source round only fires once per source round and marks dependents', () => {
+ const tech = template('RW-TECH','technical');
+ const testing = snapshotReferences(template('RW-TEST','testing',{refTechnical:'RW-TECH'}),[tech]);
+ const source = record('RW-SRC',tech), dependent = record('RW-DEP',testing);
+ const rows = [source];
+ registerDependencyProvider('technical',{rows:()=>rows,reset:()=>{}});
+ registerDependencyProvider('testing',{rows:()=>[dependent],reset:(next)=>{dependent.approvalRound=next.approvalRound;dependent.status=next.status;dependent.dependencyResets=next.dependencyResets;}});
+ startExecutionRound(source);
+ invalidateDependents(source);
+ assert.equal(dependent.status,'active');
+ assert.equal(dependent.approvalRound,2);
+ assert.equal(source.approvalRound,2);
+ invalidateDependents(source);
+ assert.equal(dependent.approvalRound,2);
 });
