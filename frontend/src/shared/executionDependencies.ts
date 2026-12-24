@@ -63,7 +63,7 @@ export function snapshotReferences(template: TemplateRecord, records: readonly T
 }
 export function dependencySources(record: DependencyRecord, field: ReferenceField): DependencyRecord[] {
   const historical = record.approvedReferenceSources?.[field];
-  if (['completed', 'rejected'].includes(record.status) && historical?.length) return historical;
+  if (['reviewing', 'completed', 'rejected'].includes(record.status) && historical?.length) return historical;
   const template = record.templateSnapshot;
   const id = template?.[field];
   if (!id) return [];
@@ -140,7 +140,7 @@ export function executionTransaction<T>(action: () => T): T {
   if (transactionDepth) return action();
   const backups = [...providers.values()].map(provider => ({ provider, rows: clone(provider.rows()) }));
   const states = [...transactionStates.values()].map(state => ({ state, value: clone(state.read()) }));
-  const keys = ['hmg-vehicle-v4', 'hmg-technical-execution-v1', 'hmg-execution-workspaces-v3'];
+  const keys = ['hmg-section-execution-v1', 'hmg-vehicle-v4', 'hmg-technical-execution-v1', 'hmg-execution-workspaces-v3'];
   const storage = keys.map(key => ({ key, value: localStorage.getItem(key) }));
   transactionDepth++;
   try { return action(); }

@@ -1,3 +1,5 @@
+import { SUBMISSION_EXAMPLES } from '../modules/task-execution/data/submissionExamples';
+import { REPORT_MERGE_EXAMPLE_PROJECT } from '../modules/task-execution/data/reportMergeExample';
 import { syncConfiguredVehicles } from '../modules/vehicle/data/execution';
 import { syncTechnicalSections } from '../modules/technical/data/technical';
 import { syncExecutionSections } from '../modules/task-execution/data/workspace';
@@ -44,6 +46,26 @@ export function initializeExecutionFixtures() {
 syncConfiguredVehicles();
 syncTechnicalSections();
 for (const module of ['testing', 'reports', 'certificates'] as const) syncExecutionSections(module);
+// Distinct approved inputs make each regulation's reference relationship directly visible.
+for(const task of technicalTasks.filter(task=>task.project===REPORT_MERGE_EXAMPLE_PROJECT)) {
+  const description=task.entries.find(entry=>entry.id===`${task.template}-field-3`);
+  if(description)description.values=[`<p>法规${task.regulation.slice(-3)}技术资料：车型M1，技术参数已核对并审批通过。</p>`];
+}
+for(const task of executionRecords.testing.filter(task=>task.project===REPORT_MERGE_EXAMPLE_PROJECT)) {
+  const method=task.entries.find(entry=>entry.id===`${task.template}-field-2`);
+  if(method)method.values=[`<p>法规${task.regulation.slice(-3)}技术资料：车型M1，技术参数已核对并审批通过。</p>`];
+}
+
+
+// These examples model a completed save, not a submitted/approved target task.
+for(const example of SUBMISSION_EXAMPLES){
+  const rows=example.module==='technical'?technicalTasks:executionRecords[example.module];
+  for(const task of rows.filter(task=>task.project===example.project)){
+    task.status='submitting';task.executedAt=task.createdAt || '';task.reviewedAt='';task.actual='';
+    for(const field of task.entries){field.values=[field.format==='ordered'?'1':field.format==='number'?'1800':field.format==='table'?(field.name==='外廓尺寸'?'长\t4850\n宽\t1900\n高\t1680':(field.columns || []).map(()=> '已核对').join('\t')):field.format==='rich'?'<p>内容已填写并保存，待法规子任务提交审批。</p>':'内容已填写并保存'];if(field.partsCertificate==='yes')field.partId='PN-DCU-A01';}
+    for(const group of task.assignments || [])group.status='filling';
+  }
+}
 
 for (const task of [...technicalTasks, ...Object.values(executionRecords).flat()]) {
   if (!['completed', 'rejected'].includes(task.status) || !task.reviewedAt?.startsWith('2026-11-')) continue;
@@ -55,4 +77,8 @@ for (const task of [...technicalTasks, ...Object.values(executionRecords).flat()
   }
 }
 
+for (const module of ['technical','testing','reports','certificates'] as const) { ensureSections(module); refreshProjections(module); }
+
 }
+
+import { ensureSections, refreshProjections } from '../modules/task-execution/data/sectionExecution';

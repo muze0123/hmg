@@ -208,7 +208,7 @@ function fieldErrors(id:string) { return errors.value.filter(error=>error.path==
       <p v-else>{{ t('executionWorkspace.sourcePending') }}</p>
     </TaskInformationSection>
 
-    <template v-if="scope!=='SUBTASK' || route.params.mode!=='execute'"><h2>{{ t('connected.history') }}</h2><ol><li v-for="(event,index) in task.task.history.filter(item=>item.nodeId===node!.id)" :key="index">{{ t('dependencyGuard.round', { count: event.round || 1 }) }} · {{ event.time }} · {{ event.actor }} · {{ t(`connected.events.${event.action}`) }} <span v-if="event.comment">· {{ event.comment }}</span></li></ol></template>
+    <template v-if="scope!=='SUBTASK' || route.params.mode!=='execute'"><h2>{{ t('connected.history') }}</h2><ol><li v-for="(event,index) in task.task.history.filter(item=>item.nodeId===node!.id)" :key="index">{{ event.time }} · {{ event.actor }} · {{ t(`connected.events.${event.action}`) }} <span v-if="event.comment">· {{ event.comment }}</span></li></ol></template>
   </section>
   </a-spin>
   <ConfirmDialog :visible="leave.visible.value" unsaved :title="t('connected.unsaved')" @update:visible="leave.finish(false)" @confirm="leave.finish(true)" />

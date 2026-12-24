@@ -12,7 +12,8 @@ import { tagRecords, tagOwnerName, DEFAULT_TAG_COLOR, normalizeTagColor } from '
 import { tagChipColors } from '../../tags/data/tagColor';
 import { assignmentIsMine, collaborationReady } from '../data/collaboration';
 import type { Entry, Vehicle, FillingAssignment } from '../data/vehicle';
-const props = withDefaults(defineProps<{ readonly: boolean; manager: boolean; actor: string; actorId?: string; fillingMode?: boolean; displayStatus?: string; showParts?: boolean; alwaysShowParts?: boolean; tableLabel?: string; lockedEntryIds?: readonly string[]; positiveEntryId?: string; positiveMessage?: string }>(), { showParts: false, actorId: '' });
+const props = withDefaults(defineProps<{ readonly: boolean; manager: boolean; parameterGroupsEditable?: boolean; actor: string; actorId?: string; fillingMode?: boolean; displayStatus?: string; showParts?: boolean; alwaysShowParts?: boolean; tableLabel?: string; lockedEntryIds?: readonly string[]; partLockedEntryIds?: readonly string[]; positiveEntryId?: string; positiveMessage?: string; instructions?: string; referenceDisabledHint?: string; referenceEntryIds?: readonly string[] }>(), { showParts: false, actorId: '' });
+const canManageParameters = computed(()=>props.manager || !!props.parameterGroupsEditable);
 const task = defineModel<Vehicle>({ required: true });
 const emit = defineEmits<{ change: []; save: [done: (success: boolean) => void, review: boolean] }>();
 const { t, locale } = useI18n();
@@ -62,8 +63,14 @@ function label(group?: FillingAssignment) { return group?.label || t('vehicleCol
 function tagColor(tag: string) { const color = normalizeTagColor(tagRecords.value.find(item => item.id === tag)?.color) ?? DEFAULT_TAG_COLOR; const { fg, bg } = tagChipColors(color); return {'--matrix-tag-fg': fg,'--matrix-tag-bg': bg}; }
 function entryNumber(entry: Entry) { return entry.number || task.value.templateSnapshot?.entries.find(field => field.id === entry.id)?.number || '—'; }
 function entryNote(entry: Entry) { return entry.note || task.value.templateSnapshot?.entries.find(field => field.id === entry.id)?.note || ''; }
-function entryEditable(entry: Entry) { return !props.readonly && !submitting.value && isMine(groupFor(entry)) && groupFor(entry)?.status !== 'submitted' && entry.format !== 'ordered' && !entry.referenceTaskId && !props.lockedEntryIds?.includes(entry.id || ''); }
-function partEditable(entry: Entry) { return !props.readonly && !submitting.value && isMine(groupFor(entry)) && groupFor(entry)?.status !== 'submitted' && entry.partsCertificate === 'yes'; }
+function isReferenceEntry(entry:Entry) {
+  if(entry.referenceTaskId || props.referenceEntryIds?.includes(entry.id || ''))return true;
+  const schema=task.value.templateSnapshot?.entries.find(field=>field.id===entry.id);
+  return !!schema && (['vehicle','technical','testing','report'] as const).some(kind=>!!schema[kind]);
+}
+function referenceDisabled(entry:Entry){return !!props.referenceDisabledHint && isReferenceEntry(entry);}
+function entryEditable(entry: Entry) { return !props.readonly && !submitting.value && isMine(groupFor(entry)) && groupFor(entry)?.status !== 'submitted' && entry.format !== 'ordered' && !isReferenceEntry(entry) && !props.lockedEntryIds?.includes(entry.id || ''); }
+function partEditable(entry: Entry) { return !props.readonly && !submitting.value && isMine(groupFor(entry)) && groupFor(entry)?.status !== 'submitted' && entry.partsCertificate === 'yes' && !props.partLockedEntryIds?.includes(entry.id || ''); }
 /** 仅当任务配置项中确有「零部件证书=是」的字段时才展示零部件列；报告模版不含该属性，恒不展示。 */
 const showPartColumn = computed(() => props.showParts && (props.alwaysShowParts || task.value.entries.some(entry => entry.partsCertificate === 'yes')));
 function changed() { emit('change'); }
@@ -82,7 +89,7 @@ function setPart(entry: Entry, value?: string) {
 function hasValue(entry: Entry, row: number) { const value = entry.values[row] || ''; return entry.format === 'ordered' || (entry.format === 'rich' ? richHasContent(value) : !!value.replace(/[\s\t\n]/g,'')); }
 function invalid(entry: Entry, row: number) {
   const value = entry.values[row]?.trim() || '';
-  if (entry.format === 'ordered' || entry.referenceTaskId) return false;
+  if (entry.format === 'ordered' || (isReferenceEntry(entry) && !props.referenceDisabledHint)) return false;
   if (entry.format === 'rich') return !richHasContent(value);
   if (entry.format === 'table') return !value || value.split('\n').some(line => (entry.columns || []).some((_,index) => !line.split('\t')[index]?.trim()));
   return !value || entry.format === 'number' && (!Number.isFinite(Number(value)) || !!props.positiveEntryId && entry.id === props.positiveEntryId && Number(value) <= 0);
@@ -127,21 +134,21 @@ async function submitMine() {
 }
 function resetSubmissions() { for (const group of groups.value) { if(group.status === 'submitted') group.status = 'pending'; group.submittedAt = undefined; } }
 function addValueColumn(after: number) {
-  if (!props.manager || props.readonly || imageBusy.value || submitting.value) return;
+  if (!canManageParameters.value || props.readonly || imageBusy.value || submitting.value) return;
   const id = crypto.randomUUID();
-  task.value.rowIds!.splice(after+1,0,id); for (const entry of task.value.entries) entry.values.splice(after+1,0,'');
+  task.value.rowIds!.splice(after+1,0,id); for (const entry of task.value.entries) if(!isReferenceEntry(entry)) entry.values.splice(after+1,0,'');
   activeId.value = id; resetSubmissions(); errors.value = []; changed();
   nextTick(() => root.value?.querySelector<HTMLElement>('.parameter-tab[aria-selected="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'}));
 }
 function removeValueColumn(index = deleting.value) {
-  if(index === undefined || !props.manager || props.readonly || imageBusy.value || submitting.value || task.value.rowIds!.length <= 1) return;
+  if(index === undefined || !canManageParameters.value || props.readonly || imageBusy.value || submitting.value || task.value.rowIds!.length <= 1) return;
   const removedId = task.value.rowIds![index];
-  task.value.rowIds!.splice(index,1); for(const entry of task.value.entries) entry.values.splice(index,1);
+  task.value.rowIds!.splice(index,1); for(const entry of task.value.entries) if(!isReferenceEntry(entry)) entry.values.splice(index,1);
   if(activeId.value === removedId) activeId.value = task.value.rowIds![Math.min(index,task.value.rowIds!.length-1)]!;
   deleting.value = undefined; resetSubmissions(); errors.value = []; changed();
 }
 function requestDelete(index: number) {
-  if (!props.manager || props.readonly || imageBusy.value || task.value.rowIds!.length<=1) return;
+  if (!canManageParameters.value || props.readonly || imageBusy.value || task.value.rowIds!.length<=1) return;
   if (task.value.entries.some(entry => entry.format !== 'ordered' && hasValue(entry,index))) deleting.value = index;
   else removeValueColumn(index);
 }
@@ -163,7 +170,7 @@ defineExpose({ validate, submitMine, ready, overlayDirty, hasMineFields, mineSub
       <div class="matrix-tools">
         <a-popover trigger="hover" position="bottom" :content-class="'matrix-help'">
           <a-button type="text" class="instructions-button"><IconQuestionCircle /><span>{{ t('configurationMatrix.instructions') }}</span></a-button>
-          <template #content><div class="matrix-help-content"><p>{{ t('configurationMatrix.help') }}</p><div class="legend-item"><span class="legend-dot state-current" />{{ t('configurationMatrix.current') }}</div><div v-for="state in legendStates" :key="state" class="legend-item"><span class="legend-dot" :class="`state-${state}`" />{{ t(`configurationMatrix.states.${state}`) }}</div></div></template>
+          <template #content><div class="matrix-help-content"><p>{{ instructions || t('configurationMatrix.help') }}</p><div class="legend-item"><span class="legend-dot state-current" />{{ t('configurationMatrix.current') }}</div><div v-for="state in legendStates" :key="state" class="legend-item"><span class="legend-dot" :class="`state-${state}`" />{{ t(`configurationMatrix.states.${state}`) }}</div></div></template>
         </a-popover>
       </div>
     </div>
@@ -187,7 +194,7 @@ defineExpose({ validate, submitMine, ready, overlayDirty, hasMineFields, mineSub
                       <span class="parameter-state">{{ t(`configurationMatrix.states.${parameterState(index)}`) }}</span><span v-if="id===activeId" class="sr-only">{{ t('configurationMatrix.current') }}</span>
                     </button>
                   </a-tooltip>
-                  <template v-if="manager && !readonly">
+                  <template v-if="canManageParameters && !readonly">
                     <a-tooltip :content="t('vehicleFill.addColumn')"><a-button type="text" class="parameter-action" :disabled="imageBusy || submitting" :aria-label="t('configurationMatrix.addParameterAfter',{n:index+1})" @click="addValueColumn(index)"><IconPlusCircle /></a-button></a-tooltip>
                     <a-tooltip v-if="task.rowIds!.length>1" :content="t('configurationMatrix.removeParameter')"><a-button type="text" class="parameter-action" :disabled="imageBusy || submitting" :aria-label="t('vehicleFill.removeColumn',{n:index+1})" @click="requestDelete(index)"><IconMinusCircle /></a-button></a-tooltip>
                   </template>
@@ -208,13 +215,13 @@ defineExpose({ validate, submitMine, ready, overlayDirty, hasMineFields, mineSub
               <span v-else class="part-not-required">—</span>
             </td>
             <td class="col-value" :data-invalid="errors.includes(key(entry,activeIndex))">
-              <div class="value-control" :class="{'is-readonly':!entryEditable(entry),'is-invalid':errors.includes(key(entry,activeIndex))}">
+              <a-tooltip :content="referenceDisabledHint" :disabled="!referenceDisabled(entry) || entry.format==='table'"><div class="value-control" :class="{'is-readonly':!entryEditable(entry),'is-invalid':errors.includes(key(entry,activeIndex)),'is-reference-disabled':referenceDisabled(entry),'is-reference-table':referenceDisabled(entry) && entry.format==='table'}" :tabindex="referenceDisabled(entry) && entry.format!=='table' ? 0 : undefined" :aria-label="referenceDisabled(entry) ? referenceDisabledHint : undefined">
                 <a-input v-if="entry.format==='ordered'" :model-value="String(activeIndex+1)" disabled :input-attrs="{'aria-label':`${entry.name} ${activeIndex+1}`}" />
                 <RichValue readonly-as-editor v-else-if="entry.format==='rich'" :key="`${entryId(entry)}-${activeId}-${locale}`" :ref="instance=>richRef(entry,instance)" :model-value="entry.values[activeIndex] || ''" :readonly="!entryEditable(entry)" :input-id="`rich-${entryId(entry)}-${activeId}`" :label="`${entry.name} ${activeIndex+1}`" @update:model-value="value=>setValue(entry,activeIndex,value)" />
-                <ParameterTableValue v-else-if="entry.format==='table'" :model-value="entry.values[activeIndex] || ''" :columns="entry.columns || []" :readonly="!entryEditable(entry)" :label="`${entry.name} ${activeIndex+1}`" :input-prefix="`${entryId(entry)}-${activeId}`" @update:model-value="value=>setValue(entry,activeIndex,value)" />
+                <ParameterTableValue v-else-if="entry.format==='table'" :reference-disabled-hint="referenceDisabled(entry) ? referenceDisabledHint : undefined" :model-value="entry.values[activeIndex] || ''" :columns="entry.columns || []" :readonly="!entryEditable(entry)" :label="`${entry.name} ${activeIndex+1}`" :input-prefix="`${entryId(entry)}-${activeId}`" @update:model-value="value=>setValue(entry,activeIndex,value)" />
                 <a-input-number v-else-if="entry.format==='number'" :model-value="numberValue(entry)" :disabled="!entryEditable(entry)" :placeholder="t('configurationMatrix.enter')" :input-attrs="{'aria-label':`${entry.name} ${activeIndex+1}`,'aria-invalid':errors.includes(key(entry,activeIndex))}" @update:model-value="value=>setValue(entry,activeIndex,value===undefined?'':String(value))" />
                 <a-input v-else :model-value="entry.values[activeIndex] || ''" :disabled="!entryEditable(entry)" :placeholder="t('configurationMatrix.enter')" :input-attrs="{'aria-label':`${entry.name} ${activeIndex+1}`,inputmode:entry.format==='number'?'decimal':'text','aria-invalid':errors.includes(key(entry,activeIndex))}" @update:model-value="value=>setValue(entry,activeIndex,value)" />
-              </div>
+              </div></a-tooltip>
               <p v-if="errors.includes(key(entry,activeIndex))" role="alert" class="field-error">{{ invalidMessage(entry) }}</p>
             </td>
           </tr>
@@ -258,7 +265,10 @@ defineExpose({ validate, submitMine, ready, overlayDirty, hasMineFields, mineSub
 .parameter-tab.is-current { border-color:var(--app-color-primary); box-shadow:0 0 0 1px var(--app-color-primary); }.parameter-tab:focus-visible { outline:2px solid var(--app-color-primary); outline-offset:3px; }.parameter-tab:disabled { cursor:wait; }
 .parameter-tab>span:first-child { color:var(--color-text-1); }.parameter-tab.is-current>span:first-child { color:var(--app-color-primary); }.parameter-state { font-size:var(--mt-ds-font-caption); }.parameter-dot { width:6px; height:6px; border-radius:50%; background:currentColor; }
 .parameter-action.arco-btn { display:inline-grid; place-items:center; width:28px; height:28px; padding:0; color:var(--color-text-3); }.parameter-action.arco-btn:hover { color:var(--app-color-primary); }.parameter-action :deep(.arco-icon) { font-size:18px; }
-.value-control { min-width:0; }.value-control :deep(.arco-input-number) { width:100%; }.value-control.is-readonly { background:transparent; color:var(--color-text-1); }.value-control.is-readonly :deep(.rich-preview) { min-height:var(--mt-ds-control-height); padding:var(--mt-ds-space-2); }
+.value-control { min-width:0; }
+.value-control.is-readonly.is-reference-disabled:not(.is-reference-table) { background:var(--color-fill-2); color:var(--color-text-3); cursor:not-allowed; }
+.value-control.is-reference-disabled:not(.is-reference-table) :deep(*) { pointer-events:none; cursor:inherit; }
+.value-control.is-reference-disabled:focus-visible { outline:2px solid var(--app-accent); outline-offset:2px; }.value-control :deep(.arco-input-number) { width:100%; }.value-control.is-readonly { background:transparent; color:var(--color-text-1); }.value-control.is-readonly :deep(.rich-preview) { min-height:var(--mt-ds-control-height); padding:var(--mt-ds-space-2); }
 .value-control :deep(.arco-input-wrapper.arco-input-disabled),
 .value-control :deep(.arco-input-wrapper.arco-input-disabled:hover),
 .value-control :deep(.arco-input-number.arco-input-number-disabled) { background-color:var(--app-surface); border-color:var(--app-control-border); color:var(--color-text-1); }
@@ -266,4 +276,12 @@ defineExpose({ validate, submitMine, ready, overlayDirty, hasMineFields, mineSub
 .value-control :deep(.arco-input[disabled]::placeholder) { color:var(--color-text-3); -webkit-text-fill-color:var(--color-text-3); }
 .value-control.is-invalid { outline:1px solid var(--app-color-danger); outline-offset:2px; }.field-error { margin:var(--mt-ds-space-2) 0 0; color:var(--app-color-danger); }
 .sr-only { position:absolute; left:0; top:0; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.value-control.is-reference-disabled :deep(.arco-input-wrapper.arco-input-disabled),
+.value-control.is-reference-disabled :deep(.arco-input-wrapper.arco-input-disabled:hover),
+.value-control.is-reference-disabled :deep(.arco-input-number-disabled),
+.value-control.is-reference-disabled :deep(.rich-toolbar-host),
+.value-control.is-reference-disabled :deep(.rich-editor-host),
+.value-control.is-reference-disabled :deep(.w-e-toolbar),
+.value-control.is-reference-disabled :deep(.w-e-text-container) { background-color:var(--color-fill-2); color:var(--color-text-3); }
+.value-control.is-reference-disabled :deep(.arco-input[disabled]) { color:var(--color-text-3); -webkit-text-fill-color:var(--color-text-3); }
 </style>

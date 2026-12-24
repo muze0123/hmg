@@ -1,3 +1,4 @@
+import { SUBMISSION_EXAMPLES } from '../../task-execution/data/submissionExamples';
 import type { Item, SectionEntry } from './items';
 import { fixtureRegulationScope } from '../../projects/data/regulationCatalog';
 import { fixtureRegulationTemplateId } from '../../templates/data/regulationMatching';
@@ -27,6 +28,9 @@ export const downstreamScenarios = [
   { project: 'PROJ-0075', name: 'M1 测试记录作废任务', type: 'test', status: 'voided' },
   { project: 'PROJ-0077', name: 'M1 报告作废任务', type: 'report', status: 'voided' },
   { project: 'PROJ-0079', name: 'M1 证书作废任务', type: 'certificate', status: 'voided' },
+  { project: 'PROJ-0082', name: 'M1 多法规协同认证任务', type: 'certificate', status: 'pending' },
+  { project: 'PROJ-0083', name: '三法规报告合并填写任务', type: 'report', status: 'active' },
+  ...SUBMISSION_EXAMPLES.map(row=>({project:row.project,name:row.name,type:row.type,status:'submitting' as const})),
 ] as const;
 export function scenarioTypes(type: 'technical' | 'test' | 'report' | 'certificate'): Item['type'][] {
   const types: Item['type'][] = ['vehicle', 'technical', 'test', 'report', 'certificate'];
@@ -117,9 +121,10 @@ for (const scenario of downstreamScenarios) {
     definitions.push({
       project: scenario.project,
       type,
-      status: type === scenario.type ? scenario.status === 'voided' ? 'voided' : 'active' : 'completed',
+      status: scenario.project==='PROJ-0082' && type!=='vehicle' ? 'active' : type === scenario.type ? scenario.status === 'voided' ? 'voided' : 'active' : 'completed',
       law: '',
-      demoTaskStatus: type === scenario.type && scenario.status !== 'reviewing' && scenario.status !== 'voided' ? scenario.status : undefined,
+      reviewIdentity: (['PROJ-0082','PROJ-0083'].includes(scenario.project) || SUBMISSION_EXAMPLES.some(row=>row.project===scenario.project))?'both':undefined,
+      demoTaskStatus: scenario.project==='PROJ-0082' && type!=='vehicle'?'pending':type === scenario.type && scenario.status !== 'reviewing' && scenario.status !== 'voided' ? scenario.status : undefined,
       childReviewPending: type === scenario.type && scenario.status === 'reviewing',
     });
   }
@@ -131,7 +136,7 @@ function seedSection(definition: (typeof definitions)[number], id: string): Sect
   const configuredOnly = definition.project === 'PROJ-0003' && ['technical', 'report'].includes(definition.type);
   const regulations = fixtureRegulationScope(definition.project).regulations;
   // 演示种子每条分项只保留一条法规，避免同一演示状态重复生成多条执行记录。
-  const entries: SectionEntry[] = definition.type === 'vehicle' ? [] : (demo ? regulations.slice(0, 1) : regulations).map((law, row) => ({
+  const entries: SectionEntry[] = definition.type === 'vehicle' ? [] : (demo && !['PROJ-0082','PROJ-0083'].includes(definition.project) ? regulations.slice(0, 1) : regulations).map((law, row) => ({
     id: `${id}-entry-${row + 1}`, law,
     template: definition.status === 'submitting' ? (row === 0 ? fixtureRegulationTemplateId(code, law) : '')
       : definition.status === 'pending' && !demo ? '' : fixtureRegulationTemplateId(code, law),

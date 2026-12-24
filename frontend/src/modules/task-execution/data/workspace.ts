@@ -33,7 +33,7 @@ function build(module: ExecutionModule, parent: Project, id: string, regulation:
   const child = parent.subTasks.find(child => child.code === moduleCode(module));
   const snapshot = snapshotReferences(template, templateRecords.value);
   const record: ExecutionRecord = {
-    id,project:parent.id,projectId:parent.id,name:parent.name,regulation,priority:parent.priority,status:'active',
+    id,project:parent.id,projectId:parent.id,name:parent.name,regulation,priority:parent.priority,status:'pending',
     owner:child?.executor || MOCK_CURRENT_USER.name,executor:child?.executor || MOCK_CURRENT_USER.name,reviewer:child?.reviewer || '李四',
     ready:true,start:'2026-11-01',end:parent.deadline,actual:'',createdAt:'2026-11-01 09:00:00',executedAt:'',reviewedAt:'',
     brand:parent.brand,series:parent.series,model:parent.model,template:template.id,version:template.version,templateSnapshot:snapshot,sourceProject:clone(parent),
@@ -140,7 +140,7 @@ export function syncExecutionSections(module: ExecutionModule) {
     if((section as SectionSeedLike).childReviewPending) {
       record.status='reviewing';record.executedAt=executedAt;record.reviewedAt='';record.actual='';
       // 在审记录的证书零部件字段同样预置有效件号，否则驳回返工时会因缺少件号无法通过保存/提交校验。
-      for(const field of record.entries){if(!field.values[0])field.values=[field.format==='number'?'1800':field.format==='table'?(field.columns || []).map(()=> '已核对').join('\t'):'已按法规要求核对'];if(field.partsCertificate==='yes')field.partId='PN-DCU-A01';}
+      for(const field of record.entries){if(!field.values[0])field.values=[field.format==='number'?'1800':field.format==='table'?(field.name==='外廓尺寸'?'长\t4850\n宽\t1900\n高\t1680':(field.columns || []).map(()=> '已核对').join('\t')):'已按法规要求核对'];if(field.partsCertificate==='yes')field.partId='PN-DCU-A01';}
       for(const group of record.assignments || [])group.status='submitted';
       const entrySlot = Number(entry.id.split('-').pop()) - 1 || 0;
       applyReviewIdentity(record, (section as SectionSeedLike & { reviewIdentity?: 'submitter'|'reviewer'|'both'|'rotate' }).reviewIdentity, entrySlot);
@@ -150,7 +150,7 @@ export function syncExecutionSections(module: ExecutionModule) {
       // same authored demo clock as the section fixtures, and stay traceable in the record timeline.
       const approved=entry.approval==='completed';const opinion=fixtureOpinion(module,approved);
       record.status=entry.approval;record.executedAt=section.executedAt;record.reviewedAt=reviewedAt;record.actual=approved?reviewedAt.slice(0,10):'';
-      for(const field of record.entries){field.values=[field.format==='number'?'1800':field.format==='table'?(field.columns || []).map(()=> '已核对').join('\t'):'已按法规要求核对'];if(field.partsCertificate==='yes')field.partId='PN-DCU-A01';}
+      for(const field of record.entries){field.values=[field.format==='number'?'1800':field.format==='table'?(field.name==='外廓尺寸'?'长\t4850\n宽\t1900\n高\t1680':(field.columns || []).map(()=> '已核对').join('\t')):'已按法规要求核对'];if(field.partsCertificate==='yes')field.partId='PN-DCU-A01';}
       for(const group of record.assignments || [])group.status='submitted';
       appendReview(record,{actor:reviewer,opinion,result:entry.approval,time:reviewedAt});
       record.sourceProject!.history=[...(record.sourceProject!.history || []),
@@ -168,7 +168,7 @@ export function syncExecutionSections(module: ExecutionModule) {
         const draft=record.entries.find(field=>!['table','rich','ordered'].includes(field.format));
         if(draft)draft.values=[draft.format==='number'?'1800':(record.model || '草稿')];
       } else if(demoStatus!=='pending') {
-        for(const field of record.entries)field.values=[field.format==='number'?'1800':field.format==='table'?(field.columns || []).map(()=> '已核对').join('\t'):'已按法规要求核对'];
+        for(const field of record.entries)field.values=[field.format==='number'?'1800':field.format==='table'?(field.name==='外廓尺寸'?'长\t4850\n宽\t1900\n高\t1680':(field.columns || []).map(()=> '已核对').join('\t')):'已按法规要求核对'];
       }
       if (demoStatus === 'active') {
         for (const group of record.assignments || []) group.status = 'filling';

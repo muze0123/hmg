@@ -1,3 +1,6 @@
+import { SUBMISSION_EXAMPLES } from '../modules/task-execution/data/submissionExamples';
+import { REPORT_MERGE_EXAMPLE_PROJECT, REPORT_MERGE_EXAMPLE_LAWS } from '../modules/task-execution/data/reportMergeExample';
+import { noteWorkspaceRevision, captureProjectExecution, captureSectionWorkspace, restoreSectionWorkspace, ensureSections, refreshProjections } from '../modules/task-execution/data/sectionExecution';
 import { nextTick, ref, watch } from 'vue';
 import { initializeExecutionFixtures } from './executionBootstrap';
 import { projects, MOCK_CURRENT_USER, type Project } from '../modules/projects/data/projects';
@@ -25,8 +28,17 @@ let dirty = false;
 let running: Promise<void> | undefined;
 let initial: Record<string, unknown>;
 function capture() { return Object.fromEntries(Object.entries(bindings).map(([key, binding]) => [key, binding.read()])); }
+// Repair only authored placeholder dimensions, preserving actual entered parameters.
+function repairDimensionExamples(value: unknown): void {
+  if (!value || typeof value!=='object') return;
+  const row=value as Record<string,unknown>;
+  if(row.name==='外廓尺寸' && row.format==='table' && Array.isArray(row.values)) row.values=row.values.map(value=>typeof value==='string' && value.includes('已核对')?'长\t4850\n宽\t1900\n高\t1680':value);
+  for(const nested of Object.values(row)) if(nested && typeof nested==='object') repairDimensionExamples(nested);
+}
 function restore(data: Record<string, unknown>) {
+  repairDimensionExamples(data);
   for (const [key, binding] of Object.entries(bindings)) {
+    if (key==='mergedExecution' && !(key in data)) { binding.restore(undefined); continue; }
     if (!(key in data)) throw new Error(`Missing workspace collection: ${key}`);
     binding.restore(data[key]);
   }
@@ -72,6 +84,7 @@ export async function flushWorkspace() {
         if (problems.length) throw new Error(`Invalid task relations: ${problems.join('; ')}`);
         const snapshot: WorkspaceSnapshot = { schema: 1, revision: workspaceStatus.value.revision + 1, savedAt: new Date().toISOString(), data };
         await writeWorkspace(snapshot, workspaceStatus.value.revision);
+        noteWorkspaceRevision(snapshot.revision);
         workspaceStatus.value = { pending: true, savedAt: snapshot.savedAt, revision: snapshot.revision, error: '' };
       }
     } catch (error) {
@@ -83,6 +96,7 @@ export async function flushWorkspace() {
 }
 export async function initializeLocalWorkspace() {
   initializeExecutionFixtures();
+  repairDimensionExamples(capture());
   if (!localWorkspaceEnabled) return;
   bindArray('projects', () => projects.value, value => { projects.value = value as Project[]; });
   bindArray('sections', () => items);
@@ -95,6 +109,12 @@ export async function initializeLocalWorkspace() {
   bindArray('certificateLibrary', () => libraryRecords.value, value => { libraryRecords.value = value as typeof libraryRecords.value; });
   bindArray('archiveProjects', () => archiveProjects);
   bindArray('deliverables', () => deliverables);
+  // Regulation execution stores only relationships and immutable submission evidence.
+  for (const [key,module] of [['technical','technical'],['testing','testing'],['reports','reports'],['executionCertificates','certificates']] as const) {
+    const binding=bindings[key]!;
+    bindings[key]={...binding,read:()=> (module==='technical'?technicalTasks:executionRecords[module]).map(({entries,...row})=>({...row,entries:[]}))};
+  }
+  bindings.mergedExecution={read:captureSectionWorkspace,restore:restoreSectionWorkspace};
   const center = useTaskCenterStore(); const messages = useMessagesStore();
   bindArray('imports', () => center.importTasks, value => { center.importTasks = value as typeof center.importTasks; });
   bindArray('downloads', () => center.downloadTasks, value => { center.downloadTasks = value as typeof center.downloadTasks; });
@@ -109,7 +129,42 @@ export async function initializeLocalWorkspace() {
   const saved = await readWorkspace();
   if (saved) {
     if (saved.schema !== 1 || workspaceIssues(saved.data).length) throw new Error('Workspace data requires repair; existing data was retained');
-    restore(unpackWorkspace(saved.data) as Record<string, unknown>);
+    const restored=unpackWorkspace(saved.data) as Record<string, unknown>;
+    // Repair only the previously authored fixture bindings that used template IDs as field IDs.
+    // This is a one-time example migration, not an upgrade of users' issued template versions.
+    if (!restored.mergedExecution) {
+      const authoredTemplates=initial.templates as typeof templateRecords.value;
+      const repair=(template: typeof templateRecords.value[number] | undefined)=>{
+        if(!template?.id.startsWith('TASK-LAW-'))return;
+        const authored=authoredTemplates.find(row=>row.id===template.id && row.version===template.version);if(!authored)return;
+        for(const [index,field] of template.entries.entries()){
+          const canonical=authored.entries[index];if(!canonical || field.name!==canonical.name || field.format!==canonical.format)continue;
+          field.fieldIdentifier ??= canonical.fieldIdentifier;
+          if([field.technical,field.testing].some(value=>value && /^TPL-\d+-\d+$/.test(value))){delete field.technical;delete field.testing;if(canonical.technical)field.technical=canonical.technical;if(canonical.testing)field.testing=canonical.testing;field.partsCertificate=canonical.partsCertificate;}
+        }
+      };
+      for(const template of restored.templates as typeof templateRecords.value)repair(template);
+      for(const key of ['technical','testing','reports','executionCertificates'])for(const row of restored[key] as typeof technicalTasks){repair(row.templateSnapshot);for(const field of row.entries){const schema=row.templateSnapshot?.entries.find(schema=>schema.id===field.id);if(schema)field.partsCertificate=schema.partsCertificate;}}
+    }
+    const exampleProjects=new Set(['PROJ-0082',REPORT_MERGE_EXAMPLE_PROJECT,...SUBMISSION_EXAMPLES.map(row=>row.project)]);
+    const addedChildren=new Set<string>();
+    const exampleKeys=['projects','sections','vehicles','technical','testing','reports','executionCertificates'] as const;
+    for(const key of exampleKeys){const rows=restored[key] as {id:string;project?:string;projectId?:string}[];const authored=initial[key] as typeof rows;for(const row of authored.filter(row=>exampleProjects.has(row.id)||exampleProjects.has(row.project || row.projectId || '')))if(!rows.some(existing=>existing.id===row.id)){rows.push(row);if(['technical','testing','reports','executionCertificates'].includes(key))addedChildren.add(row.id);}}
+    const exampleLaws=new Set(REPORT_MERGE_EXAMPLE_LAWS.map(row=>row.code));
+    for(const template of initial.templates as typeof templateRecords.value)if(exampleLaws.has(template.regulation) && !(restored.templates as typeof templateRecords.value).some(row=>row.id===template.id))(restored.templates as typeof templateRecords.value).push(template);
+    if (restored.mergedExecution) {
+      const merged=restored.mergedExecution as {data:Record<string,unknown>;snapshots:Record<string,unknown>};const authored=initial.mergedExecution as typeof merged;
+      merged.snapshots ??={};for(const id of addedChildren)if(authored.snapshots[id])merged.snapshots[id]=authored.snapshots[id];
+      for(const [key,value] of Object.entries(authored.data))if(!merged.data[key] && (restored.sections as Item[]).some(section=>exampleProjects.has(section.project) && key.endsWith(`:${section.id}`)))merged.data[key]=value;
+    }
+    if (!restored.mergedExecution) {
+      const authored=initial.mergedExecution as {data:Record<string,unknown>;snapshots:Record<string,unknown>};
+      // Keep old legal values available to the migration; inject only the new example's authored fields.
+      const exampleData=Object.fromEntries(Object.entries(authored.data).filter(([key])=>(restored.sections as Item[]).some(section=>exampleProjects.has(section.project) && key.endsWith(`:${section.id}`))));
+      restored.mergedExecution={data:exampleData,snapshots:Object.fromEntries([...addedChildren].filter(id=>authored.snapshots[id]).map(id=>[id,authored.snapshots[id]]))};
+    }
+    restore(restored);
+    for(const module of ['technical','testing','reports','certificates'] as const){ensureSections(module);refreshProjections(module);}
     workspaceStatus.value = { pending: false, savedAt: saved.savedAt, revision: saved.revision, error: '' };
   }
   useUserProfileStore().setUserCenterProfile({ account: MOCK_CURRENT_USER.accountId, displayName: MOCK_CURRENT_USER.name, tenantName: 'HMG', department: null, roles: [], avatarUrl: null });
@@ -126,7 +181,7 @@ function syncLocalArchives() {
     const completion = [...(task.history || [])].reverse().find(event => event.action === 'complete');
     if (!completion) continue;
     const id = `archive-${task.id}-${completion.id}`;
-    if (!deliverables.some(row => row.id === id)) deliverables.unshift({ id, projectId: task.id, name: `${task.id}_审批与填写归档.json`, date: completion.time.slice(0, 10), owner: completion.actor, content: JSON.stringify({ task, sections: items.filter(row => row.project === task.id), vehicles: vehicleRecords.value.filter(row => row.projectId === task.id), technical: technicalTasks.filter(row => row.project === task.id), execution: Object.fromEntries(Object.entries(executionRecords).map(([key, rows]) => [key, rows.filter(row => row.project === task.id)])) }, null, 2) });
+    if (!deliverables.some(row => row.id === id)) deliverables.unshift({ id, projectId: task.id, name: `${task.id}_审批与填写归档.json`, date: completion.time.slice(0, 10), owner: completion.actor, content: JSON.stringify({ task, mergedExecution:captureProjectExecution(task.id), sections: items.filter(row => row.project === task.id), vehicles: vehicleRecords.value.filter(row => row.projectId === task.id), technical: technicalTasks.filter(row => row.project === task.id), execution: Object.fromEntries(Object.entries(executionRecords).map(([key, rows]) => [key, rows.filter(row => row.project === task.id)])) }, null, 2) });
     if (!archiveProjects.some(row => row.id === task.id)) archiveProjects.unshift({ id: task.id, name: task.name, count: 0 });
   }
   for (const archive of archiveProjects) archive.count = deliverables.filter(row => row.projectId === archive.id).length;
@@ -169,7 +224,7 @@ export async function importWorkspace(file: File) {
     return value;
   }
   const data = unpackWorkspace(await decode(snapshot.data)) as Record<string, unknown>;
-  for (const key of Object.keys(bindings)) if (!(key in data)) throw new Error(`Missing collection ${key}`);
+  for (const key of Object.keys(bindings)) if (key!=='mergedExecution' && !(key in data)) throw new Error(`Missing collection ${key}`);
   await running; paused = true; const backup = await packWorkspace(capture());
   try { restore(data); await nextTick(); paused = false; await flushWorkspace(); }
   catch (error) { paused = true; restore(unpackWorkspace(backup) as Record<string, unknown>); await nextTick(); paused = false; throw error; }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRaw } from 'vue';
+import { computed, ref, toRaw, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { IconPlus, IconDelete, IconArrowUp, IconArrowDown, IconDown, IconDragDotVertical } from '@arco-design/web-vue/es/icon';
 import { Message } from '@arco-design/web-vue';
@@ -123,11 +123,16 @@ function configFieldOptions(fieldKey: string): Entry[] {
   const upstream = props.history.find(r => r.id === refId);
   return upstream ? upstream.entries : [];
 }
-function fieldDisabled(fieldKey: string): boolean {
+function fieldDisabled(fieldKey: string, entry?: Entry): boolean {
+  if (props.record.type === 'report' && entry && !(entry.technical && entry.testing)) {
+    if (fieldKey === 'technical' && entry.testing) return true;
+    if (fieldKey === 'testing' && entry.technical) return true;
+  }
   const refKey = FIELD_TO_REF_KEY[fieldKey];
   return !!refKey && !props.record[refKey as keyof TemplateRecord];
 }
-function needRefText(fieldKey: string): string {
+function needRefText(fieldKey: string, entry?: Entry): string {
+  if (props.record.type === 'report' && entry && ((fieldKey === 'technical' && entry.testing) || (fieldKey === 'testing' && entry.technical))) return t('templateEditor.chooseOneReference');
   return t('templateEditor.needRef', { field: t(`templateEditor.${FIELD_TO_REF_KEY[fieldKey] || ''}`) });
 }
 function certificateMappingValid(entry: Entry) {
@@ -138,17 +143,43 @@ function certificateMappingValid(entry: Entry) {
     && (entry.format !== 'table' || JSON.stringify(source.columns) === JSON.stringify(entry.columns));
 }
 function setReferenceField(entry: Entry, key: 'vehicle' | 'technical' | 'testing' | 'report', value: unknown) {
+  if (props.record.type === 'report' && value && ((key === 'technical' && entry.testing) || (key === 'testing' && entry.technical))) return;
   entry[key] = typeof value === 'string' ? value : '';
   if (props.record.type !== 'certificate' || !entry[key]) return;
   if (key === 'technical') entry.report = '';
   if (key === 'report') entry.technical = '';
+}
+function referenceError(entry: Entry, key: string): string {
+  if (props.record.type !== 'report' || !['technical','testing'].includes(key)) return '';
+  const selected = entry[key as 'technical' | 'testing'];
+  if (!selected) return '';
+  const source = configFieldOptions(key).find(field => field.id === selected);
+  if (entry.technical && entry.testing) return t('templateEditor.chooseOneReference');
+  return source?.format === entry.format ? '' : t('templateEditor.referenceFormatMismatch');
+}
+function configError(entry: Entry, key: string): string {
+  if (!attempted.value) return '';
+  if (key === 'name' && !entry.name.trim()) return t('templateEditor.configItemHint');
+  if (key === 'number' && !entry.number?.trim()) return t('templateEditor.numberHint');
+  if (key === 'tag' && !entry.tag) return t('templateEditor.selectHint', {field:t('templateEditor.tag')});
+  if (key === 'format' && !entry.format) return t('templateEditor.selectHint', {field:t('templateEditor.configFormat')});
+  if (key === 'partsCertificate' && !entry.partsCertificate) return t('templateEditor.selectHint', {field:t('templateEditor.partsCertificate')});
+  if (key === 'format' && entry.format === 'table' && (!entry.columns?.length || entry.columns.some(column => !column.trim()))) return t('templateEditor.columnError');
+  if (props.record.type === 'certificate' && ['technical','report'].includes(key) && entry[key as 'technical'|'report'] && !certificateMappingValid(entry)) return t('dependencyGuard.certificateMapping');
+  return referenceError(entry,key);
 }
 async function validate() {
   attempted.value = true;
   const errors = await form.value?.validate();
   const refs = TEMPLATE_REFERENCE_KEYS[props.record.type] || [];
   const missingRef = refs.some(ref => !props.record[ref as keyof TemplateRecord]);
-  return !errors && !missingRef && props.record.entries.length > 0 && props.record.entries.every(entry => entryValid(entry) && certificateMappingValid(entry));
+  const valid = !errors && !missingRef && props.record.entries.length > 0 && props.record.entries.every(entry => entryValid(entry) && certificateMappingValid(entry) && !referenceError(entry,'technical') && !referenceError(entry,'testing'));
+  if (!valid && !errors) await nextTick(() => {
+    const error = document.querySelector<HTMLElement>('[data-config-error]');
+    error?.scrollIntoView({block:'center',behavior:'auto'});
+    error?.closest('td')?.querySelector<HTMLElement>('input,button,[tabindex="0"]')?.focus();
+  });
+  return valid;
 }
 defineExpose({ validate });
 /** 国家选项：法规约束类型（四类）选定法规后限定为该法规的国家；未定法规由禁用态兜底。
@@ -167,11 +198,6 @@ function countryLabel(code: string): string {
 }
 const names = computed(() => new Intl.DisplayNames([locale.value], { type: 'region' }));
 const historical = computed(() => props.history.filter(r => r.type === props.record.type && r.status === 'completed' && r.id !== props.record.id));
-/* 配置项字段校验提示文案（2026-12-17）：标签为五类模版统一必填字段。 */
-const FIELD_ERROR_KEY = computed(() => {
-  const missingTag = props.record.entries.some(e => !e.tag);
-  return missingTag ? 'templateEditor.fieldErrorTag' : 'templateEditor.fieldError';
-});
 /** 基础版本选中态文案（2026-11-23 用户裁决）：组件内同时显示模版名称与版本号。 */
 function baseVersionLabel(item: TemplateRecord) { return `${item.name}  ${item.version}`; }
 function inherit(id: string) { const base = historical.value.find(r => r.id === id); if (base) props.record.entries = structuredClone(toRaw(base.entries)); }
@@ -246,11 +272,10 @@ function placeholder(key: string, select = false) { return t(select ? 'templateE
       </a-form-item></template>
     </a-form></div><div class="editor-block">
     <div class="configuration-heading"><h2>{{ t('templates.entries') }}</h2><a-dropdown trigger="click" position="bl" popup-container="body" content-class="entry-add-dropdown" @select="onAddSelect"><a-button class="add-outline"><template #icon><IconPlus /></template>{{ t('templates.add') }}<IconDown class="add-caret" /></a-button><template #content><a-doption v-for="count in ADD_BATCH_SIZES" :key="count" :value="count">{{ count === 1 ? t('templateEditor.addOne') : t('templateEditor.addBatch', { count }) }}</a-doption></template></a-dropdown></div>
-    <a-alert v-if="attempted && record.entries.some(entry => !certificateMappingValid(entry))" type="error">{{ t('dependencyGuard.certificateMapping') }}</a-alert>
-    <a-alert v-if="attempted && (!record.entries.length || record.entries.some(e => !entryValid(e)))" type="error">{{ t(FIELD_ERROR_KEY) }}</a-alert><div class="fields-scroll"><table class="field-table" :class="{ 'extended-table': record.type !== 'vehicle' }"><thead><tr><th></th><th>{{ t('templateEditor.number') }}</th><th>{{ t('templateEditor.configItem') }}</th><th>{{ t('templateEditor.configFormat') }}</th><th v-for="key in extraKeys" :key="key">{{ t(`templateEditor.${key}`) }}</th><th>{{ t('templates.actions') }}</th></tr></thead><tbody>
+<div class="fields-scroll"><table class="field-table" :class="{ 'extended-table': record.type !== 'vehicle' }"><thead><tr><th></th><th>{{ t('templateEditor.number') }}</th><th>{{ t('templateEditor.configItem') }}</th><th>{{ t('templateEditor.configFormat') }}</th><th v-for="key in extraKeys" :key="key">{{ t(`templateEditor.${key}`) }}</th><th>{{ t('templates.actions') }}</th></tr></thead><tbody>
       <tr v-for="(entry,index) in record.entries" :key="entry.id" :class="{ dragging: source === index, destination: destination === index, before: destination === index && !after, after: destination === index && after }" @dragover="over($event,index)" @dragleave="destination = -1" @drop.prevent="drop">
         <td><button class="drag-handle" draggable="true" :aria-label="t('templateEditor.reorder')" @dragstart="start($event,index)" @dragend="resetDrag" @keydown.alt.up.prevent="move(index,index-1)" @keydown.alt.down.prevent="move(index,index+1)"><IconDragDotVertical /></button></td>
-        <td><a-input v-model="entry.number" :max-length="50" allow-clear :placeholder="t('templateEditor.numberHint')" :aria-label="t('templateEditor.number')" /></td><td><a-input v-model="entry.name" :placeholder="t('templateEditor.configItemHint')" :max-length="20" allow-clear :aria-label="t('templateEditor.configItem')" /></td>
+        <td><a-input v-model="entry.number" :error="!!configError(entry,'number')" :max-length="50" allow-clear :placeholder="t('templateEditor.numberHint')" :aria-label="t('templateEditor.number')" /><p v-if="configError(entry,'number')" class="config-error" data-config-error role="alert">{{ configError(entry,'number') }}</p></td><td><a-input v-model="entry.name" :placeholder="t('templateEditor.configItemHint')" :max-length="20" allow-clear :aria-label="t('templateEditor.configItem')" /><p v-if="configError(entry,'name')" class="config-error" data-config-error role="alert">{{ configError(entry,'name') }}</p></td>
         <td><a-select class="format-select" v-model="entry.format" :placeholder="t('templateEditor.selectHint', { field: t('templateEditor.configFormat') })" :aria-label="t('templateEditor.configFormat')"><a-option v-for="format in ['number','ordered','table','rich','text']" :key="format" :value="format">{{ format === 'ordered' ? t('templateEditor.ordered') : t(`templates.${format}`) }}</a-option></a-select><div v-if="entry.format === 'table'" class="inline-columns">
           <div v-for="(_,columnIndex) in entry.columns || []" :key="columnIndex" class="column-row" :class="{ dragging: columnDrag?.entry === entry && columnDrag.source === columnIndex, destination: columnDrag?.entry === entry && columnDrag.destination === columnIndex, before: columnDrag?.entry === entry && columnDrag.destination === columnIndex && !columnDrag.after, after: columnDrag?.entry === entry && columnDrag.destination === columnIndex && columnDrag.after }" @dragover.stop="overColumn($event,entry,columnIndex)" @dragleave.stop="columnDrag && (columnDrag.destination = -1)" @drop.stop.prevent="dropColumn">
             <button type="button" class="drag-handle" draggable="true" :aria-label="t('templateEditor.reorder')" @dragstart.stop="startColumn($event,entry,columnIndex)" @dragend.stop="columnDrag = undefined" @keydown.alt.up.prevent="shiftColumn(entry,columnIndex,-1)" @keydown.alt.down.prevent="shiftColumn(entry,columnIndex,1)"><IconDragDotVertical /></button>
@@ -261,19 +286,20 @@ function placeholder(key: string, select = false) { return t(select ? 'templateE
           </div>
           <a-button type="text" @click="configure(entry)">{{ t('templateEditor.batch') }}</a-button>
           <a-button type="text" @click="(entry.columns ||= []).push('')"><IconPlus />{{ t('templateEditor.addColumn') }}</a-button>
-        </div></td>
+        </div><p v-if="configError(entry,'format')" class="config-error" data-config-error role="alert">{{ configError(entry,'format') }}</p></td>
         <td v-for="key in extraKeys" :key="key">
           <a-input v-if="key === 'note'" v-model="entry.note" :max-length="100" allow-clear :placeholder="t('templateEditor.inputHint',{field:t('templateEditor.note')})" :aria-label="t('templateEditor.note')" />
           <a-select v-else-if="key === 'tag'" v-model="entry.tag" allow-clear allow-search :placeholder="t('templateEditor.selectHint',{field:t('templateEditor.tag')})" :aria-label="t('templateEditor.tag')"><a-option v-for="tag in tagRecords" :key="tag.id" :value="tag.id">{{ tag.name }}</a-option></a-select>
           <a-select v-else-if="key === 'partsCertificate'" v-model="entry.partsCertificate" allow-clear :placeholder="t('templateEditor.selectHint',{field:t('templateEditor.partsCertificate')})" :aria-label="t('templateEditor.partsCertificate')"><a-option v-for="code in ['yes','no']" :key="code" :value="code">{{ t(`templateEditor.${code}`) }}</a-option></a-select>
-          <a-tooltip v-else :content="needRefText(key)" :disabled="!fieldDisabled(key)" position="top">
+          <a-tooltip v-else :content="needRefText(key, entry)" :disabled="!fieldDisabled(key, entry)" position="top">
             <span class="ref-field-guard" :data-field="key">
-              <a-select :model-value="entry[key]" @update:model-value="value => setReferenceField(entry, key, value)" :disabled="fieldDisabled(key)" allow-clear allow-search :placeholder="fieldDisabled(key) ? needRefText(key) : t('templateEditor.selectHint',{field:t(`templateEditor.${key}`)})" :aria-label="t(`templateEditor.${key}`)"><a-option v-for="item in configFieldOptions(key)" :key="item.id" :value="item.id">{{ item.name }}</a-option></a-select>
+              <a-select :model-value="entry[key]" @update:model-value="value => setReferenceField(entry, key, value)" :disabled="fieldDisabled(key, entry)" allow-clear allow-search :placeholder="fieldDisabled(key, entry) ? needRefText(key, entry) : t('templateEditor.selectHint',{field:t(`templateEditor.${key}`)})" :aria-label="t(`templateEditor.${key}`)"><a-option v-for="item in configFieldOptions(key)" :key="item.id" :value="item.id">{{ item.name }}</a-option></a-select>
             </span>
           </a-tooltip>
+          <p v-if="configError(entry,key)" class="config-error" data-config-error role="alert">{{ configError(entry,key) }}</p>
         </td><td class="actions-cell"><div class="row-actions"><a-button :aria-label="t('templates.remove')" type="text" status="danger" @click="record.entries.splice(index,1)"><IconDelete /></a-button><a-button :aria-label="t('templates.add')" type="text" @click="add(index+1)"><IconPlus /></a-button><a-button :aria-label="t('templateEditor.up')" type="text" :disabled="index === 0" @click="move(index,index-1)"><IconArrowUp /></a-button><a-button :aria-label="t('templateEditor.down')" type="text" :disabled="index === record.entries.length-1" @click="move(index,index+1)"><IconArrowDown /></a-button></div></td>
       </tr>
-    </tbody></table></div><a-empty v-if="!record.entries.length" :description="t('templateEditor.empty')" />
+    </tbody></table></div><a-empty v-if="!record.entries.length" :description="t('templateEditor.empty')" /><p v-if="attempted && !record.entries.length" class="config-error" data-config-error role="alert">{{ t('templateEditor.empty') }}</p>
     </div><a-modal :visible="!!columnEntry" :title="t('templateEditor.columns')" :mask-closable="false" @cancel="columnEntry = undefined" @ok="applyColumns">
       <p>{{ t('templateEditor.batchHint') }}</p>
       <a-textarea v-model="batch" :auto-size="{ minRows: 7, maxRows: 12 }" :placeholder="t('templateEditor.batchHint')" :aria-label="t('templateEditor.batch')" />
@@ -281,6 +307,8 @@ function placeholder(key: string, select = false) { return t(select ? 'templateE
   </div>
 </template>
 <style scoped>
+.config-error { margin:4px 0 0; color:var(--app-color-danger); font-size:var(--mt-ds-font-body); line-height:var(--mt-ds-line-body); overflow-wrap:anywhere; }
+
 .vehicle-template-editor { min-width: 0; display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
 .editor-block { padding:16px; background:var(--app-surface); border-radius:var(--mt-ds-control-radius); min-width:0; }
 .add-outline { background:transparent; color:var(--app-color-primary); border:1px solid var(--app-color-primary); }

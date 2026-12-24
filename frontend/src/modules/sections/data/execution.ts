@@ -1,3 +1,4 @@
+import { sectionChildren, returnLaws } from '../../task-execution/data/sectionExecution';
 import { executionTransaction } from '../../../shared/executionDependencies';
 import { childLocked, requireTaskAvailable } from '../../projects/data/suspension';
 import { validRegulationScope } from '../../projects/data/regulationCatalog';
@@ -8,10 +9,9 @@ import { templateRecords } from '../../templates/data/templates';
 import { sectionRegulations } from './regulations';
 import { items, type Item, type SectionEntry } from './items';
 import { MOCK_CURRENT_USER, people, projects, syncProjectApproval } from '../../projects/data/projects';
-import { technicalTasks, resetSectionTechnicalTasks, syncTechnicalSections } from '../../technical/data/technical';
+import { technicalTasks, syncTechnicalSections } from '../../technical/data/technical';
 import { reports } from '../../reports/data/reports';
 import { certificates } from '../../certificates/data/certificates';
-import { resetExecutionSection, syncExecutionSections } from '../../task-execution/data/workspace';
 import { resetSectionVehicle, syncConfiguredVehicles } from '../../vehicle/data/execution';
 
 // Existing module records provide selectable regulation IDs until a regulation-library API exists.
@@ -38,6 +38,7 @@ function saveSectionExecutionInternal(item: Item, entries: SectionEntry[], submi
   // 行从【编辑】进入后保存/提交均被拒并误报「分项状态已变化」）。
   // 2026-12-21 口径：已撤回仅由主任务撤回产生，下级只读，禁止保存与提交。
   if (!['pending', 'submitting', 'rejected', 'active'].includes(item.status)) return false;
+  if (item.type!=='vehicle' && item.executionSubmitted && (entries.length!==item.entries?.length || entries.some(entry=>!item.entries?.some(existing=>existing.id===entry.id && existing.law===entry.law && existing.template===entry.template)))) return false;
   const source = projects.value.find(project => project.id === item.project);
   if (item.type !== 'vehicle') {
     if (!source || !validRegulationScope(source.regulationRegion ?? '', source.regulationCountry ?? '', source.regulations ?? [])) return false;
@@ -50,20 +51,13 @@ function saveSectionExecutionInternal(item: Item, entries: SectionEntry[], submi
   if (vehicle && submit && (!vehicle.assignments?.length || vehicle.assignments.some(group => !TAG_OWNER_OPTIONS.some(owner => owner.accountId === tagOwners?.[group.tag] || owner.name === tagOwners?.[group.tag])))) return false;
   const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
   if (tagOwners) item.tagOwners = { ...tagOwners };
-  // 返工重提（2026-12-17 三轮裁决·全部子项重新审批）：已驳回 / 审批中撤回（返工）的行再次提交时，
-  // 对应子项执行记录先按当前配置补齐（懒加载的执行模块可能尚未构建记录，若不补齐会重建为空值记录），
-  // 再整体回到「进行中·返工」（保留已填内容，清空审批意见与审批时间）；随后条目审批结论全部重置为待处理，
-  // 分项进入进行中，待全部子项重新审批通过后由同步链自动升回「审批中」。
+  // 车型配置保留原有整项返工；其余四类已下发任务保留固定字段与逐法规审批结论。
+  // 分项整体驳回的返工范围已由 rejectSection 显式指定，不在配置重新保存时全量重置。
   const rework = submit && (item.status === 'rejected' || (item.status === 'active' && item.returnedFromReview === true));
-  if (rework) {
-    if (item.type === 'technical') { syncTechnicalSections(); resetSectionTechnicalTasks(item.id); }
-    else if (item.type === 'vehicle') { syncConfiguredVehicles(); resetSectionVehicle(item.project); }
-    else {
-      const module = item.type === 'test' ? 'testing' : item.type === 'report' ? 'reports' : 'certificates';
-      syncExecutionSections(module); resetExecutionSection(item.id);
-    }
+  if (rework && item.type === 'vehicle') {
+    syncConfiguredVehicles(); resetSectionVehicle(item.project);
   }
-  item.entries = entries.map(row => ({ ...row, approval: rework ? 'pending' : row.approval }));
+  item.entries = entries.map(row => ({ ...row, approval: rework && item.type === 'vehicle' ? 'pending' : row.approval }));
   // 已提交标记只增不减：进行中 / 已驳回 / 撤回返工行保存草稿不得回退为未提交，
   // 否则子项进度与子项审批回写（要求 executionSubmitted）会被清零。
   item.executionSubmitted = item.executionSubmitted || submit;
@@ -144,9 +138,10 @@ export function approveSection(itemId: string, opinion = '') {
   syncProjectApproval(parent);
   return true;
 }
-export function rejectSection(itemId: string, reason = '') {
+function rejectSectionInternal(itemId: string, reason = '', childIds: string[] = []) {
   const item = items.find(row => row.id === itemId);
   if (!item || childLocked(item.project, item.status) || item.status !== 'reviewing' || item.reviewer !== MOCK_CURRENT_USER.accountId) return false;
+  if (item.type !== 'vehicle' && (!childIds.length || childIds.some(id=>!sectionChildren(itemId).some(child=>child.id===id)))) return false;
   const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
   item.status = 'rejected';
   item.reviewedAt = time;
@@ -162,6 +157,7 @@ export function rejectSection(itemId: string, reason = '') {
     // 分项被驳回后主任务退出待审批聚合态（返工中）。
     syncProjectApproval(parent);
   }
+  if (item.type !== 'vehicle') returnLaws(itemId,childIds,reason);
   return true;
 }
 
@@ -186,3 +182,5 @@ export function withdrawSection(itemId: string) {
 }
 
 export function saveSectionExecution(item: Item, entries: SectionEntry[], submit = true, tagOwners?: Record<string, string>) { return executionTransaction(() => saveSectionExecutionInternal(item, entries, submit, tagOwners)); }
+
+export function rejectSection(itemId:string,reason='',childIds:string[]=[]){return executionTransaction(()=>rejectSectionInternal(itemId,reason,childIds));}

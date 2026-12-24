@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { executionActions } from '../../../shared/detailActions';
-import { pendingDependencies, type DependencyRecord } from '../../../shared/executionDependencies';
+import { sectionRows, legalAction, legalSubmitReady, legalSubmitBlockedReason, sectionCanFill } from '../data/sectionExecution';
 import TaskExportDialog, { type TaskExportSource } from './TaskExportDialog.vue';
 import { childDisplayStatus, childLocked } from '../../projects/data/suspension';
-import { computed, reactive, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Message, type TableColumnData } from '@arco-design/web-vue';
 import { IconDownload, IconFilter, IconRefresh, IconSearch, IconSettings } from '@arco-design/web-vue/es/icon';
@@ -18,26 +17,30 @@ import { statusRole } from '../../../shared/status';
 import { MOCK_CURRENT_USER, PRIORITY_CODES } from '../../projects/data/projects';
 import { assignmentIsMine } from '../../vehicle/data/collaboration';
 import type { FillingAssignment } from '../../vehicle/data/vehicle';
-import { recordTaskEvent } from '../../projects/data/history';
 import { useTaskCenterStore } from '../../task-center/stores/taskCenter';
 interface Row {
   id: string; project: string; regulation: string; status: TaskStatus;
   name?: string; priority?: string; createdAt?: string; end?: string; actual?: string;
   assignments?: FillingAssignment[]; owner?: string; executedAt?: string; reviewer?: string; reviewedAt?: string;
-  returnedFromReview?: boolean;
+  returnedFromReview?: boolean; progress?: string; reviewSummary?: string;
 }
 const props = defineProps<{ module: 'testing' | 'reports' | 'certificates' | 'technical'; rows: Row[]; exportSource?: (id: string) => TaskExportSource; withdrawTask?: (id: string, perspective: 'submitter' | 'approver') => boolean }>();
 const { t } = useI18n();
 const router = useRouter();
+const route = useRoute();
+const dimension = ref(route.query.dimension === 'legal' ? 'legal' : 'section');
+async function selectDimension(value:string, focus=false) { dimension.value=value; if(focus){await nextTick();document.getElementById(`${props.module}-dimension-${value}`)?.focus();} }
+const sourceRows = computed<Row[]>(() => dimension.value === 'section' ? sectionRows(props.module) : props.rows);
+watch(dimension, value => { if(value==='section'){if(['submitting','reviewing','rejected'].includes(draft.status || ''))delete draft.status;if(['submitting','reviewing','rejected'].includes(applied.value.status || ''))delete applied.value.status;} columns.value = defaultColumns().map(item => ({...item,label:label(item.key)})); void router.replace({query:{...route.query, dimension:value}}); });
 const taskCenter = useTaskCenterStore();
 const filterOrder = ['id', 'name', 'regulation', 'priority', 'status', 'createdAt', 'end', 'actual', 'owner', 'executedAt', 'reviewer', 'reviewedAt'] as const;
-type Key = typeof filterOrder[number];
+type Key = typeof filterOrder[number] | 'progress';
 const columnOrder: Key[] = ['regulation', 'id', 'name', 'priority', 'status', 'createdAt', 'end', 'actual', 'owner', 'executedAt', 'reviewer', 'reviewedAt'];
 const dates: Key[] = ['createdAt', 'end', 'actual', 'executedAt', 'reviewedAt'];
 const selects: Key[] = ['priority', 'status', 'owner', 'reviewer'];
-const label = (key: Key) => t(`executionList.${key}`);
+const label = (key: Key) => key === 'progress' ? t('mergedExecution.progress') : t(`executionList.${key}`);
 const defaultFilters = () => filterOrder.map(key => ({ key, visible: ['id', 'name', 'regulation', 'status'].includes(key), disabled: key === 'id' }));
-const defaultColumns = () => columnOrder.map(key => ({ key, visible: !['owner', 'executedAt', 'reviewer', 'reviewedAt'].includes(key), disabled: key === 'regulation' }));
+const defaultColumns = () => (dimension.value === 'section' ? ['id','name','regulation','priority','status','progress','createdAt','end','actual','owner','executedAt','reviewer','reviewedAt'] as Key[] : columnOrder).map(key => ({ key, visible: !['owner', 'executedAt', 'reviewer', 'reviewedAt'].includes(key), disabled: key === (dimension.value === 'section' ? 'id' : 'regulation') }));
 const filters = ref<ColumnSettingsItem[]>(defaultFilters().map(item => ({ ...item, label: label(item.key) })));
 const columns = ref<ColumnSettingsItem[]>(defaultColumns().map(item => ({ ...item, label: label(item.key) })));
 const filterItems = computed(() => filters.value.map(item => ({ ...item, label: label(item.key as Key) })));
@@ -49,6 +52,7 @@ const filterOpen = ref(false), columnOpen = ref(false);
 const draft = reactive<Partial<Record<Key, string>>>({});
 const applied = ref<Partial<Record<Key, string>>>({});
 const page = ref(1), pageSize = ref(20) /* 2026-12-16 用户裁决：默认 20 条/页 */;
+const statusOrder:TaskStatus[]=['pending','active','submitting','reviewing','completed','rejected','withdrawn','voided'];
 const sortKey = ref<Key>(), direction = ref<'ascend' | 'descend'>();
 function search() { applied.value = { ...draft }; page.value = 1; }
 function reset() { for (const key of filterOrder) delete draft[key]; applied.value = {}; page.value = 1; }
@@ -58,20 +62,21 @@ function changeFilters(items: ColumnSettingsItem[]) {
   page.value = 1;
 }
 function options(key: Key): string[] {
-  if (key === 'status') return [...TASK_STATUSES];
+  if (key === 'status') return dimension.value === 'section' ? statusOrder.filter(status => !['submitting','reviewing','rejected'].includes(status)) : [...statusOrder];
   if (key === 'priority') return [...PRIORITY_CODES];
   return [...new Set(scopedRows.value.map(row => (key === 'id' ? row.project : row[key]) || '').filter(Boolean))];
 }
 function optionLabel(key: Key, value: string) { return key === 'status' ? t(`taskStatus.${value}`) : key === 'priority' ? t(`projects.${value}`) : value; }
+function regulations(row: Row) { return [...new Set(row.regulation.split('、').filter(Boolean))]; }
 function cell(row: Row, key: Key) { if (key === 'status') return t(`taskStatus.${childDisplayStatus(row.project, row.status)}`); return optionLabel(key, (key === 'id' ? row.project : row[key]) || '') || '—'; }
 function compare(a: Row, b: Row, key: Key, order: string) {
-  const x = key === 'status' ? childDisplayStatus(a.project, a.status) : (key === 'id' ? a.project : a[key]) || '', y = key === 'status' ? childDisplayStatus(b.project, b.status) : (key === 'id' ? b.project : b[key]) || '';
+  if(key==='status'){const rank=(row:Row)=>statusOrder.indexOf(childDisplayStatus(row.project,row.status) as TaskStatus);return (rank(a)-rank(b))*(order==='descend'?-1:1);}
+  if (key==='progress') { const ratio=(row:Row)=>Number.parseFloat(row.progress?.split('(')[1] || '0');return (ratio(a)-ratio(b))*(order==='descend'?-1:1); }
+  const x = (key === 'id' ? a.project : a[key]) || '', y = (key === 'id' ? b.project : b[key]) || '';
   if (!x || !y) return x ? -1 : y ? 1 : 0;
   return x.localeCompare(y, undefined, { numeric: true }) * (order === 'descend' ? -1 : 1);
 }
 function canParticipate(row: Row): boolean { return row.owner === MOCK_CURRENT_USER.name || !!row.assignments?.some(group => assignmentIsMine(group,MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId)); }
-/** 报告是否存在未审批通过的上游引用（列表行仅含展示字段，按依赖记录口径读取快照）。 */
-function blockedByDependencies(row: Row): boolean { return pendingDependencies(row as unknown as DependencyRecord).length > 0; }
 /** 当前用户是否为该行审批人：历史数据可能存人名或账号 ID，两种口径都识别。 */
 function isReviewer(row: Row): boolean { return row.reviewer === MOCK_CURRENT_USER.name || row.reviewer === MOCK_CURRENT_USER.accountId; }
 /* 关系 tab 栏（2026-12-16 用户裁决）：全部 / 待处理的 / 已处理的 / 我发起的 / 我参与的 / 抄送我的，
@@ -80,35 +85,20 @@ const relationshipTabs = ['all', 'pending', 'handled', 'created', 'participated'
 type RelationshipTab = typeof relationshipTabs[number];
 const activeRelationship = ref<RelationshipTab>('all');
 function matchesRelationship(row: Row, tab: RelationshipTab): boolean {
-  const user = MOCK_CURRENT_USER.name;
-  // 待处理 tab（2026-12-21 终版，口径「待我办理」，与任务管理 / 分项管理同源）：
-  // ① 待处理且我可参与执行 → 去【执行】；② 待提交且我可参与 → 去【编辑】续填并提交；
-  // ③ 已驳回且我可参与 → 去【编辑】返工；④ 审批中且当前用户=审批人 → 去【审批】。
-  // 主任务闩锁行、进行中（已提交 / 撤回返工）、历史已撤回及终态均不纳入待办。
   if (tab === 'pending') {
-    // 报告上游未审批通过时无可执行动作，不计入「待处理的」待我办理。
-    if (props.module === 'reports' && blockedByDependencies(row)) return false;
-    if (props.module === 'reports') {
-      const status = childDisplayStatus(row.project,row.status);
-      if (status === 'rejected') return canParticipate(row);
-      if (['completed','withdrawn','voided'].includes(status)) return false;
-    }
-    if (childLocked(row.project, row.status)) return false;
-    if (row.status === 'pending' || row.status === 'submitting' || row.status === 'rejected') return canParticipate(row);
-    if (row.status === 'reviewing') return isReviewer(row);
-    return false;
+    if (childLocked(row.project,row.status) || ['completed','voided'].includes(childDisplayStatus(row.project,row.status))) return false;
+    if (dimension.value==='section') return ['pending','submitting','active'].includes(row.status) && canParticipate(row) && sectionCanFill(props.module,row.id);
+    return row.status==='reviewing'?isReviewer(row):['pending','submitting','active','rejected','withdrawn'].includes(row.status) && canParticipate(row);
   }
-  // 已处理的（2026-12-21 终版·已办结口径，已驳回归入「待处理的」）：仅已完成 / 已撤回 / 已作废计入；
-  // 进行中（含撤回返工）、审批中与已驳回（需返工重新提交）尚未产生处理结论，不计入。
-  if (tab === 'handled') return ['completed', 'withdrawn', 'voided'].includes(props.module === 'reports' ? childDisplayStatus(row.project,row.status) : row.status);
+  if (tab === 'handled') return (dimension.value==='legal'?['completed','voided']:['completed', 'withdrawn', 'voided']).includes(props.module === 'reports' ? childDisplayStatus(row.project,row.status) : row.status);
   if (tab === 'created') return row.owner === MOCK_CURRENT_USER.name || !!row.assignments?.some(group => assignmentIsMine(group, MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId));
   // 我参与的：可参与（执行人 / 协作分工）或审核人
   if (tab === 'participated') return canParticipate(row) || isReviewer(row);
   if (tab === 'cc') return false;
   return true;
 }
-const relationshipCounts = computed(() => Object.fromEntries(relationshipTabs.map(tab => [tab, props.rows.filter(row => matchesRelationship(row, tab)).length])));
-const scopedRows = computed(() => props.rows.filter(row => matchesRelationship(row, activeRelationship.value)));
+const relationshipCounts = computed(() => Object.fromEntries(relationshipTabs.map(tab => [tab, sourceRows.value.filter(row => matchesRelationship(row, tab)).length])));
+const scopedRows = computed(() => sourceRows.value.filter(row => matchesRelationship(row, activeRelationship.value)));
 const results = computed(() => {
   const rows = scopedRows.value.filter(row => filterOrder.every(key => {
     const value = applied.value[key]; if (!value) return true;
@@ -121,40 +111,31 @@ watch(results, () => { page.value = 1; });
 watch(activeRelationship, () => { page.value = 1; });
 const visibleColumns = computed(() => columns.value.filter(item => item.visible));
 const tableColumns = computed<TableColumnData[]>(() => [
-  ...visibleColumns.value.map((item): TableColumnData => ({ title: label(item.key as Key), dataIndex: item.key, slotName: 'field', ellipsis: item.key !== 'id', width: item.key === 'name' ? 280 : 180, fixed: item.key === 'regulation' ? 'left' as const : undefined,
+  ...visibleColumns.value.map((item): TableColumnData => ({ title: label(item.key as Key), dataIndex: item.key, slotName: 'field', ellipsis: item.key !== 'id', width: item.key === 'name' ? 280 : 180, fixed: item.key === (dimension.value === 'section' ? 'id' : 'regulation') ? 'left' as const : undefined,
     sortable: { sortDirections: ['ascend', 'descend'] as ('ascend' | 'descend')[], sortOrder: sortKey.value === item.key ? direction.value : '', sorter: (a, b, extra) => compare(a as unknown as Row, b as unknown as Row, item.key as Key, extra.direction) } })),
   { title: t('sections.action'), slotName: 'actions', width: 170, fixed: 'right' },
 ]);
-function sort(key: string, order: string) { sortKey.value = filterOrder.includes(key as Key) ? key as Key : undefined; direction.value = order === 'ascend' || order === 'descend' ? order : undefined; page.value = 1; }
+function sort(key: string, order: string) { sortKey.value = ((filterOrder as readonly string[]).includes(key) || key === 'progress') ? key as Key : undefined; direction.value = order === 'ascend' || order === 'descend' ? order : undefined; page.value = 1; }
 function actions(row: Row) {
-  // 2026-12-22 用户裁决（恢复此前逻辑）：待处理状态行操作固定为【详情】【执行】，上游依赖是否通过
-  // 不在列表层裁剪入口；上游未通过时由执行/详情页的门禁提示与写操作拦截负责。
-  if (props.module === 'reports' && childDisplayStatus(row.project,row.status) === 'rejected') return ['edit'];
-  return executionActions(props.module === 'reports' ? childDisplayStatus(row.project,row.status) : row.status, { locked: childLocked(row.project, row.status), participant: canParticipate(row), reviewer: isReviewer(row), returnedFromReview: row.returnedFromReview });
+  if (childLocked(row.project,row.status) || ['completed','voided'].includes(childDisplayStatus(row.project,row.status))) return [];
+  if (dimension.value === 'section') return row.status!=='withdrawn' && canParticipate(row) ? ['execute'] : [];
+  if (row.status === 'reviewing') return [...(canParticipate(row) ? ['withdraw'] : []), ...(isReviewer(row) ? ['review'] : [])];
+  return canParticipate(row) ? ['submit'] : [];
 }
 const withdrawing = ref<Row>();
 function open(row: Row, action: string) {
   if (action !== 'view' && childLocked(row.project, row.status) && !(props.module === 'reports' && action === 'edit' && childDisplayStatus(row.project,row.status) === 'rejected')) return;
   if (action === 'withdraw') { withdrawing.value = row; return; }
-  void router.push(`/tasks/${props.module}/${row.id}/${action}`);
+  void router.push({path:`/tasks/${props.module}/${row.id}/${action}`,query:{scope:dimension.value,dimension:dimension.value}});
 }
 function withdraw() {
   const row = withdrawing.value;
   // 撤回为执行人/提交人专属（2026-12-17 终版裁决）：仅执行人（含协作分工）可撤回审批中任务，审批人不可代撤回。
   if (!row || childLocked(row.project, row.status) || row.status !== 'reviewing' || !canParticipate(row)) { Message.warning(t('taskWithdrawal.changed')); withdrawing.value = undefined; return; }
-  if (props.withdrawTask) {
-    try {
-      if (!props.withdrawTask(row.id, 'submitter')) { Message.warning(t('taskWithdrawal.changed')); return; }
-      withdrawing.value = undefined; Message.success(t('taskWithdrawal.childSuccess'));
-    } catch { Message.error(t('vehicle.actionFailed')); }
-    return;
-  }
-  row.status = 'active';
-  row.returnedFromReview = true;
-  recordTaskEvent(row.project, props.module === 'reports' ? 'report' : props.module === 'certificates' ? 'certificate' : props.module, 'withdraw', row.owner, '', row.id);
-  withdrawing.value = undefined;
-  Message.success(t('taskWithdrawal.success'));
+  try { legalAction(props.module,row.id,'withdraw'); withdrawing.value=undefined; Message.success(t('taskWithdrawal.success')); }
+  catch (error) { Message.error(error instanceof Error ? error.message : t('vehicle.actionFailed')); }
 }
+
 const exportOpen = ref(false), exporting = ref(false);
 function requestExport() { if (!results.value.length) { Message.info(t('executionList.exportEmpty')); return; } exportOpen.value = true; }
 async function exportRows() {
@@ -193,27 +174,39 @@ async function exportRows() {
       </div>
     </form>
     <section class="panel list-panel" :aria-label="t(`executionList.modules.${module}`)">
-      <div class="toolbar"><a-button class="app-btn-neutral" @click="requestExport"><template #icon><IconDownload /></template>{{ t('sections.export') }}</a-button>
-        <div class="toolbar-settings">
+      <div class="toolbar"><div class="dimension-tabs" role="tablist" :aria-label="t(`executionList.modules.${module}`)"><button v-for="tab in ['section','legal']" :id="`${module}-dimension-${tab}`" :key="tab" class="dimension-tab" type="button" role="tab" :aria-selected="dimension===tab" :tabindex="dimension===tab?0:-1" :aria-controls="`${module}-dimension-panel`" @click="selectDimension(tab)" @keydown.left.prevent="selectDimension(dimension==='section'?'legal':'section',true)" @keydown.right.prevent="selectDimension(dimension==='section'?'legal':'section',true)" @keydown.home.prevent="selectDimension('section',true)" @keydown.end.prevent="selectDimension('legal',true)">{{ t(tab==='section'?'mergedExecution.sectionTab':'mergedExecution.legalTab') }}</button></div>
+        <div class="toolbar-settings"><a-button class="app-btn-neutral" @click="requestExport"><template #icon><IconDownload /></template>{{ t('sections.export') }}</a-button>
           <!-- 视角切换已按 2026-12-17「身份共存」裁决移除：审批中行执行人→撤回、审批人→审批同时显示，不再切换视角。 -->
           <ColumnSettingsPopover v-model:visible="columnOpen" :items="columnItems" :default-items="columnDefaults" :title="t('sections.columns.settings')" :list-aria-label="t('sections.columns.settings')" :show-label="t('sections.filters.show')" :restore-label="t('sections.filters.restore')" @change="columns = $event"><a-tooltip :content="t('sections.columns.settings')"><a-button class="app-btn-neutral icon-button" :aria-label="t('sections.columns.settings')"><IconSettings /></a-button></a-tooltip></ColumnSettingsPopover>
         </div>
       </div>
+      <div :id="`${module}-dimension-panel`" role="tabpanel" :aria-labelledby="`${module}-dimension-${dimension}`">
       <a-table row-key="id" :columns="tableColumns" :data="results.slice((page-1)*pageSize,page*pageSize)" :pagination="false" :bordered="false" :scroll="{ x: visibleColumns.reduce((sum,item) => sum + (item.key === 'name' ? 280 : 180), 170) }" @sorter-change="sort">
-        <template #field="{record,column}"><AppStatusTag v-if="column.dataIndex === 'status' || column.dataIndex === 'priority'" :role="column.dataIndex === 'status' ? statusRole(childDisplayStatus(record.project, record.status), 'tasks') : record.priority === 'urgent' ? 'danger' : record.priority === 'high' ? 'warning' : record.priority === 'medium' ? 'info' : 'neutral'" :label="cell(record, column.dataIndex)" /><span v-else class="execution-cell-text" :class="{'is-task-number':column.dataIndex==='id'}" :title="cell(record,column.dataIndex)">{{ cell(record,column.dataIndex) }}</span></template>
-        <template #actions="{record}"><div class="row-actions"><button type="button" @click="open(record,'view')">{{ t('sections.view') }}</button><button v-for="action in actions(record)" :key="action" type="button" @click="open(record,action)">{{ t(`sections.${action}`) }}</button><TaskExportDialog v-if="exportSource && record.status === 'completed' && !childLocked(record.project, record.status)" :source="exportSource(record.id)" inline /></div></template>
+        <template #field="{record,column}"><AppStatusTag v-if="column.dataIndex === 'status' || column.dataIndex === 'priority'" :role="column.dataIndex === 'status' ? statusRole(childDisplayStatus(record.project, record.status), 'tasks') : record.priority === 'urgent' ? 'danger' : record.priority === 'high' ? 'warning' : record.priority === 'medium' ? 'info' : 'neutral'" :label="cell(record, column.dataIndex)" /><span v-else-if="column.dataIndex==='regulation' && regulations(record).length>1" class="regulation-summary"><span>{{ regulations(record)[0] }}</span><a-tooltip><template #content><div v-for="law in regulations(record)" :key="law">{{ law }}</div></template><a-tag class="regulation-count" size="small" tabindex="0" :aria-label="cell(record,'regulation')">+{{ regulations(record).length }}</a-tag></a-tooltip></span><span v-else class="execution-cell-text" :class="{'is-task-number':column.dataIndex==='id'}" :title="cell(record,column.dataIndex)">{{ cell(record,column.dataIndex) }}</span></template>
+        <template #actions="{record}"><div class="row-actions"><button type="button" @click="open(record,'view')">{{ t('sections.view') }}</button><button v-for="action in actions(record)" :key="action" type="button" :disabled="action==='submit' && !legalSubmitReady(module,record.id)" :title="action==='submit' && !legalSubmitReady(module,record.id)?t(legalSubmitBlockedReason(module,record.id)):undefined" @click="open(record,action)">{{ action === 'submit' ? t('vehicle.submit') : t(`sections.${action}`) }}</button><TaskExportDialog v-if="dimension === 'legal' && exportSource && record.status === 'completed' && !childLocked(record.project, record.status) && childDisplayStatus(record.project,record.status)==='completed'" :source="exportSource(record.id)" inline /></div></template>
         <template #empty><a-empty :description="t(Object.values(applied).some(Boolean) ? 'executionList.noMatch' : 'executionList.empty')" /></template>
       </a-table>
       <AppPagination v-model:current="page" v-model:page-size="pageSize" :total="results.length" />
+      </div>
     </section>
-    <ConfirmDialog :visible="!!withdrawing" :title="t('taskWithdrawal.childConfirm', { name: withdrawing?.name || withdrawing?.id })" :description="t('taskWithdrawal.childDescription')" @update:visible="!$event && (withdrawing = undefined)" @confirm="withdraw" />
+    <ConfirmDialog :visible="!!withdrawing" :title="t('taskWithdrawal.childConfirm', { name: withdrawing?.name || withdrawing?.id })" :description="t('mergedExecution.withdrawConfirm')" @update:visible="!$event && (withdrawing = undefined)" @confirm="withdraw" />
     <ConfirmDialog v-model:visible="exportOpen" icon="info" :title="t('sections.exportNotice.title')" :description="[t('executionList.exportScope'), t('sections.exportNotice.line2')]" :ok-text="t('sections.exportNotice.confirm')" :ok-loading="exporting" :cancel-disabled="exporting" :dismissible="!exporting" @confirm="exportRows" />
   </div>
 </template>
 <style scoped>
+.regulation-summary { display:inline-flex; align-items:center; gap:var(--mt-ds-space-2); white-space:nowrap; }
+.regulation-count { flex-shrink:0; font-weight:var(--mt-ds-weight-body); cursor:default; }
+.regulation-count:focus-visible { outline:2px solid var(--app-accent); outline-offset:2px; }
 .execution-cell-text.is-task-number { white-space:normal; overflow:visible; overflow-wrap:anywhere; word-break:normal; text-overflow:clip; line-height:22px; }
 .execution-cell-text { display:block; min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .execution-list { display: flex; flex-direction: column; gap: var(--mt-ds-space-3); min-width: 0; }
+.dimension-tabs { display:inline-flex; flex-shrink:0; align-items:center; height:var(--mt-ds-control-height); box-sizing:border-box; border:1px solid var(--app-control-border); border-radius:var(--mt-ds-control-radius); background:var(--app-surface); }
+.dimension-tab { position:relative; display:inline-flex; justify-content:center; align-items:center; min-width:112px; height:var(--mt-ds-control-height); box-sizing:border-box; margin:-1px 0 -1px -1px; padding:0 var(--mt-ds-space-4); border:1px solid transparent; border-radius:var(--mt-ds-control-radius); background:transparent; color:var(--color-text-2); font:inherit; font-weight:400; white-space:nowrap; cursor:pointer; }
+.dimension-tab + .dimension-tab { border-left-color:var(--app-control-border); }
+.dimension-tab:last-child { margin-right:-1px; }
+.dimension-tab:hover { color:rgb(var(--primary-5)); }
+.dimension-tab[aria-selected='true'], .dimension-tab[aria-selected='true']:hover { z-index:1; border-color:var(--app-color-primary); background:var(--app-primary-light-bg); color:var(--app-color-primary); font-weight:500; }
+.dimension-tab:focus-visible { z-index:2; outline:2px solid var(--app-color-primary); outline-offset:2px; }
 .relationship-tabs { flex: 0 0 100%; min-width: 0; width: 100%; }
 .relationship-tabs :deep(.arco-tabs-content) { display: none; }
 .panel { min-width: 0; padding: var(--mt-ds-space-4); border-radius: 2px; background: var(--app-surface); }

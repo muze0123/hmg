@@ -89,7 +89,7 @@ export function syncTechnicalSections() {
     const parent=projects.value.find(parent=>parent.id===section.project);
     if(!template?.entries.length || !parent)continue;
     const child=parent.subTasks.find(child=>child.code==='technical');
-    const task=buildTask(`${section.id}-${entry.id}-technical`,parent,template,entry.approval==='completed'?'completed':entry.approval==='rejected'?'rejected':'active',entry.law,child?.executor || MOCK_CURRENT_USER.name,child?.reviewer || '李四');
+    const task=buildTask(`${section.id}-${entry.id}-technical`,parent,template,entry.approval==='completed'?'completed':entry.approval==='rejected'?'rejected':'pending',entry.law,child?.executor || MOCK_CURRENT_USER.name,child?.reviewer || '李四');
     task.sectionItemId=section.id;task.sectionEntryId=entry.id;
     for (const group of task.assignments || []) group.owner = section.tagOwners?.[group.tag] || group.owner;task.end=section.end;
     task.createdAt=section.executedAt || parent.updatedAt;task.start=task.createdAt.slice(0,10);

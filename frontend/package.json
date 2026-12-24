@@ -9,6 +9,8 @@
     "build": "node scripts/design-check.mjs && vue-tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "typecheck": "vue-tsc --noEmit",
+    "test:section-execution": "node scripts/section-execution.browser.mjs",
+    "test:legal-states": "node scripts/legal-execution-states.browser.mjs",
     "verify": "vue-tsc --noEmit && node scripts/i18n.mjs check && node scripts/design-check.mjs && node --test scripts/design.test.mjs scripts/task-lifecycle.test.mjs scripts/configuration-progress.test.mjs scripts/regulation-scope.test.mjs scripts/execution-dependencies.test.mjs scripts/detail-actions.test.mjs",
     "i18n:extract": "node scripts/i18n.mjs extract",
     "i18n:check": "node scripts/i18n.mjs check",

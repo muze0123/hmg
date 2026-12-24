@@ -1,4 +1,4 @@
 <script setup lang="ts">
-import ExecutionWorkspace from '../../task-execution/components/ExecutionWorkspace.vue';
+import UnifiedExecutionPage from '../../task-execution/components/UnifiedExecutionPage.vue';
 </script>
-<template><ExecutionWorkspace module="testing" /></template>
+<template><UnifiedExecutionPage module="testing" /></template>

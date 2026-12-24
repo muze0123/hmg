@@ -127,7 +127,7 @@ const PEOPLE = ['张三', '李四', '王五', '赵六'];
 /** 每个类型 7 条：覆盖 5 态，保留 2 条 completed 供分项执行抽屉引用，2 条 reviewing 覆盖两种审批视角。 */
 const STATUS_CYCLE = ['submitting', 'reviewing', 'completed', 'rejected', 'withdrawn', 'reviewing', 'completed'] as const;
 
-export interface Entry { id: string; name: string; format: string; note: string; columns?: string[]; number?: string; tag?: string; partsCertificate?: string; vehicle?: string; technical?: string; testing?: string; report?: string }
+export interface Entry { fieldIdentifier?: string; meaning?: string; unit?: string; applicability?: string; id: string; name: string; format: string; note: string; columns?: string[]; number?: string; tag?: string; partsCertificate?: string; vehicle?: string; technical?: string; testing?: string; report?: string }
 export interface TemplateRecord {
   disabled?: boolean;
   referenceSnapshots?: Partial<Record<'refVehicle' | 'refTechnical' | 'refTesting' | 'refReport', TemplateRecord>>;
@@ -343,11 +343,28 @@ for (const law of regulationCatalog) {
       if (type !== 'technical') record.refTechnical = fixtureRegulationTemplateId('technical', law.id);
       if (type === 'report') record.refTesting = fixtureRegulationTemplateId('testing', law.id);
       if (type === 'certificate') record.refReport = fixtureRegulationTemplateId('report', law.id);
-      record.entries = record.entries.map((entry, index) => ({ ...entry, id: `${record.id}-field-${index + 1}` }));
+      record.entries = record.entries.map((entry, index) => ({ ...entry, fieldIdentifier: entry.fieldIdentifier || entry.id, id: `${record.id}-field-${index + 1}` }));
+      if (type === 'testing') {
+        for (const field of record.entries) delete field.technical;
+        record.entries[1]!.technical = `${record.refTechnical}-field-3`;
+        record.entries[2]!.partsCertificate = 'no';
+      }
+      if (type === 'report') {
+        for (const field of record.entries) { delete field.technical; delete field.testing; }
+        record.entries[1]!.technical = `${record.refTechnical}-field-3`;
+      }
       if (type === 'certificate') {
         // Fixture fields point at the cloned source fields, whose IDs differ from the base template.
         record.entries[0]!.report = `${record.refReport}-field-1`;
         record.entries[1]!.technical = `${record.refTechnical}-field-3`;
+      }
+      if (law.example) {
+        const number=law.id.slice(-3);
+        const label=type==='technical'?'技术资料':type==='testing'?'测试记录':type==='report'?'报告':'证书';
+        record.name=`法规${number}${label}填写模版${variant===2?' Ⅱ':''}`;
+        if(type==='technical')record.entries[2]!.fieldIdentifier=`TECHNICAL-${law.id}-DESCRIPTION`;
+        if(type==='report'){record.entries[1]!.name=`法规${number}技术资料引用`;record.entries[1]!.note=`自动引用${law.id}已审批通过的技术资料内容`;}
+        if(type==='report')record.entries.push({id:`${record.id}-field-4`,fieldIdentifier:`REPORT-${law.id}-CONCLUSION`,number:'04',name:`法规${number}符合性结论`,format:'text',tag:'TAG-PROJECT',note:'填写当前法规的独立符合性结论'});
       }
       templateRecords.value.push(record);
     }

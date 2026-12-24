@@ -389,9 +389,9 @@ for (const scenario of downstreamScenarios) {
     brand: '品牌1',
     series: 'S1',
     model: 'M1',
-    description: '已关联同一主任务下审批通过的上游数据，继续完成本任务填写与审批。',
+    description: scenario.project==='PROJ-0083'?'同一报告分项合并法规001、002、003的报告模版，分别引用对应法规已审批通过的技术资料及测试记录；公共字段只填写一次。':scenario.project==='PROJ-0082'?'多法规共同填写与逐法规审批，车型配置已通过，技术资料和测试记录可并行执行。':'已关联同一主任务下审批通过的上游数据，继续完成本任务填写与审批。',
     subTasks: scenarioTypes(scenario.type).map(type => ({
-      ...sub(type === 'test' ? 'testing' : type, type === scenario.type ? 'active' : 'completed', MOCK_CURRENT_USER.name),
+      ...sub(type === 'test' ? 'testing' : type, scenario.project==='PROJ-0082' && type!=='vehicle'?'active':type === scenario.type ? 'active' : 'completed', MOCK_CURRENT_USER.name),
       template: type === 'vehicle' ? 'TPL-1-3' : '',
     })),
   }));

@@ -3,7 +3,7 @@ import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { IconPlusCircle, IconMinusCircle } from '@arco-design/web-vue/es/icon';
 import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
-const props = defineProps<{ modelValue: string; columns: string[]; readonly: boolean; label: string; inputPrefix: string }>();
+const props = defineProps<{ modelValue: string; columns: string[]; readonly: boolean; label: string; inputPrefix: string; referenceDisabledHint?: string }>();
 const emit = defineEmits<{ 'update:modelValue': [string] }>();
 const { t } = useI18n();
 const names = computed(() => props.columns.length ? props.columns : [props.label]);
@@ -19,7 +19,9 @@ function remove(index: number) { if (lines.value.length <= 1) return; write(line
       <div v-for="(line,row) in lines" :key="row" class="table-value-row">
         <div v-for="(column,index) in names" :key="index" class="table-value-field">
           <AppFieldLabel v-if="row === 0" as="label" :for="`${inputPrefix}-${row}-${index}`" :text="column" />
+          <a-tooltip :content="referenceDisabledHint" :disabled="!referenceDisabledHint"><div :class="{'reference-input':!!referenceDisabledHint}" :tabindex="referenceDisabledHint ? 0 : undefined" :aria-label="referenceDisabledHint">
           <a-input :model-value="line[index]" :disabled="readonly" :placeholder="t('configurationMatrix.enter')" :input-attrs="{id:`${inputPrefix}-${row}-${index}`,'aria-label':`${label} ${row + 1} ${column}`}" @update:model-value="value => change(row,index,value)" />
+          </div></a-tooltip>
         </div>
         <div v-if="!readonly" class="table-value-actions">
           <a-tooltip :content="t('configurationMatrix.addTableRow')"><a-button type="text" :aria-label="t('configurationMatrix.addTableRowAt',{row:row+1,field:label})" @click="add(row)"><IconPlusCircle /></a-button></a-tooltip>
@@ -43,4 +45,10 @@ function remove(index: number) { if (lines.value.length <= 1) return; write(line
 .table-value-actions .arco-btn { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; color: var(--color-text-3); }
 .table-value-actions :deep(.arco-icon) { font-size:18px; }
 .table-value-actions .arco-btn:hover { color: var(--app-color-primary); }
+.reference-input { cursor:not-allowed; }
+.reference-input :deep(*) { pointer-events:none; cursor:inherit; }
+.reference-input :deep(.arco-input-wrapper.arco-input-disabled),
+.reference-input :deep(.arco-input-wrapper.arco-input-disabled:hover) { background-color:var(--color-fill-2); color:var(--color-text-3); }
+.reference-input :deep(.arco-input[disabled]) { color:var(--color-text-3); -webkit-text-fill-color:var(--color-text-3); }
+.reference-input:focus-visible { outline:2px solid var(--app-accent); outline-offset:2px; }
 </style>
