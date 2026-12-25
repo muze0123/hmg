@@ -1,3 +1,4 @@
+import { children, sectionRows, sectionHasEditableFields, legalSubmitReady, legalNeedsAttention } from '../../task-execution/data/sectionExecution';
 import { computed } from 'vue';
 import { TASK_STATUSES, type TaskStatus } from '../../../shared/taskLifecycle';
 import { projects as mainTasks, projectStatus, MOCK_CURRENT_USER } from '../../projects/data/projects';
@@ -8,7 +9,7 @@ import { vehicleRecords } from '../../vehicle/data/vehicle';
 import { commitVehicleTask, syncConfiguredVehicles } from '../../vehicle/data/execution';
 import { assignmentIsMine } from '../../vehicle/data/collaboration';
 import type { FillingAssignment } from '../../vehicle/data/vehicle';
-import { childDisplayStatus, childLocked } from '../../projects/data/suspension';
+import { childDisplayStatus, childLocked, mainTaskClosed } from '../../projects/data/suspension';
 
 /**
  * 模块导入即完成种子同步（幂等，函数内按 sectionItemId/sectionEntryId/projectId 查重）：
@@ -50,7 +51,7 @@ const subtaskStatuses = (): TaskStatus[] => {
 export const subtaskMetrics = computed(() => metrics(subtaskStatuses()));
 export const materials = [{code:'technical',ready:72,pass:70},{code:'test',ready:89,pass:70},{code:'certificate',ready:30,pass:70},{code:'report',ready:12,pass:70}];
 export const groups = [{code:'types',rows:[{code:'technical',value:3,tone:'primary'},{code:'report',value:2,tone:'success'},{code:'testRecord',value:1,tone:'warning'},{code:'certificate',value:1,tone:'danger'}]},{code:'priority',rows:[{code:'normal',value:3,tone:'neutral'},{code:'urgent',value:2,tone:'danger'},{code:'high',value:2,tone:'warning'}]},{code:'regions',rows:[{code:'europe',value:2,tone:'primary'},{code:'asia',value:1,tone:'success'}]}];
-export interface WorkItem { id:string; projectId:string; project:string; name:string; regulation:string; type:WorkTaskKind; status:Status; date:string }
+export interface WorkItem { id:string; projectId:string; project:string; name:string; regulation:string; type:WorkTaskKind; status:Status; date:string; dimension?: 'section' | 'legal'; key?: string }
 /**
  * 待办任务列表数据（2026-12-17 用户裁决）：按任务执行功能模块的子任务数据展示，五类齐全。
  * 车型配置取 vehicleRecords（法规列显示 - - 占位）；技术资料 / 测试记录 / 报告 / 证书取各执行记录；
@@ -61,49 +62,30 @@ interface SubtaskRow { id: string; project: string; name: string; regulation: st
 const canParticipateRow = (row: SubtaskRow) => row.owner === MOCK_CURRENT_USER.name || (row.ownerAccount && row.ownerAccount === MOCK_CURRENT_USER.accountId) || !!row.assignments?.some(group => assignmentIsMine(group, MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId));
 /** 审批人判定与执行列表 isReviewer 同规则：审批人字段存人名或账号 ID 均可识别。 */
 const isReviewerRow = (row: SubtaskRow) => !!row.reviewer && (row.reviewer === MOCK_CURRENT_USER.name || row.reviewer === MOCK_CURRENT_USER.accountId);
-const executionSubtasks = (): SubtaskRow[] => {
-  const rows: SubtaskRow[] = [];
-  for (const record of vehicleRecords.value) {
-    if (record.status === 'completed') continue;
-    rows.push({ id: record.id, project: record.projectId || '', name: record.name, regulation: '—', status: record.status, date: record.end || (record.createdAt || '').slice(0, 10), kind: 'vehicle', owner: record.executor, reviewer: record.reviewer, assignments: record.assignments, returnedFromReview: (record as { returnedFromReview?: boolean }).returnedFromReview });
+export interface WorkRow extends WorkItem { owner: string; assignments?: FillingAssignment[]; returnedFromReview?: boolean }
+export const WORK_ACTION_KEYS = ['execute', 'edit', 'withdraw', 'review', 'submit'] as const;
+export type WorkAction = typeof WORK_ACTION_KEYS[number];
+type PendingWork = WorkRow & {actions:WorkAction[]};
+const pendingWork=computed<PendingWork[]>(()=>{
+  const result:PendingWork[]=[];
+  for(const record of vehicleRecords.value){
+    const row:SubtaskRow={id:record.id,project:record.projectId || '',name:record.name,regulation:'—',status:record.status,date:record.end || '',kind:'vehicle',owner:record.executor,reviewer:record.reviewer,assignments:record.assignments};
+    if(childLocked(row.project,row.status) || mainTaskClosed(row.project) || ['completed','voided','withdrawn'].includes(childDisplayStatus(row.project,row.status)))continue;
+    const actions:WorkAction[]=row.status==='reviewing'?(isReviewerRow(row)?['review']:[]):canParticipateRow(row)?row.status==='pending'?['execute']:['submitting','rejected','active'].includes(row.status)?['edit']:[]:[];
+    if(actions.length)result.push({id:row.id,key:`vehicle:${row.id}`,projectId:row.project,project:row.project,name:row.name,regulation:'—',type:'vehicle',status:row.status,date:row.date,owner:row.owner,actions});
   }
-  for (const task of technicalTasks) {
-    if (!task.regulation || task.status === 'completed') continue;
-    rows.push({ id: task.id, project: task.project, name: task.name, regulation: task.regulation, status: task.status, date: task.end || task.createdAt.slice(0, 10), kind: 'technical', owner: task.owner, reviewer: task.reviewer, assignments: task.assignments, returnedFromReview: task.returnedFromReview });
-  }
-  for (const module of ['testing', 'reports', 'certificates'] as const) {
-    for (const record of executionRecords[module]) {
-      if (!record.regulation || record.status === 'completed') continue;
-      rows.push({ id: record.id, project: record.project, name: record.name, regulation: record.regulation, status: record.status, date: record.end || (record.createdAt || '').slice(0, 10), kind: module, owner: record.owner, reviewer: record.reviewer, assignments: record.assignments, returnedFromReview: record.returnedFromReview });
+  for(const module of ['technical','testing','reports','certificates'] as const){
+    for(const section of sectionRows(module))if(sectionHasEditableFields(module,section.id))result.push({id:section.id,key:`${module}:section:${section.id}`,projectId:section.project,project:section.project,name:section.name,regulation:section.regulation,type:module,dimension:'section',status:section.status,date:section.end || '',owner:section.owner || '',actions:['execute']});
+    for(const row of children(module)){
+      if(!legalNeedsAttention(module,row.id))continue;
+      const actions:WorkAction[]=row.status==='reviewing'?['review']:legalSubmitReady(module,row.id)?['submit']:[];
+      if(actions.length)result.push({id:row.id,key:`${module}:legal:${row.id}`,projectId:row.project,project:row.project,name:row.name,regulation:row.regulation,type:module,dimension:'legal',status:row.status,date:row.end || '',owner:row.owner,actions});
     }
   }
-  return rows;
-};
-/** 待办任务范围（2026-12-17 收尾裁决 + 2026-12-21 口径）：可参与执行的行（提交人视角）＋ 审批中且当前用户=审批人的行
- *  （审批人待办），两类身份共存；审批中行由 workRowActions 按身份同时给出撤回/审批。已撤回下级只读，不进入待办。 */
-const mySubtasks = () => executionSubtasks().filter(row => row.status !== 'withdrawn' && (canParticipateRow(row) || (row.status === 'reviewing' && isReviewerRow(row))));
-/** 待办任务行上下文（页面用于操作与任务类型展示）。 */
-export interface WorkRow extends WorkItem { owner: string; assignments?: FillingAssignment[]; returnedFromReview?: boolean }
-export const workRows = computed<WorkRow[]>(() => mySubtasks().map(row => ({ id: row.id, projectId: row.id, project: row.project, name: row.name, regulation: row.regulation, type: row.kind, status: row.status, date: row.date, owner: row.owner, assignments: row.assignments, returnedFromReview: row.returnedFromReview })));
-
-/** 待办任务操作（2026-12-17 收尾裁决 + 2026-12-21 口径）：与任务执行功能模块行操作同一规则——
- *  pending/active→执行；审批中撤回后的 active→编辑；submitting/rejected→编辑；withdrawn→无操作（仅详情）；
- *  reviewing 按身份共存：可参与执行的给出撤回、当前用户=审批人的给出撤回与审批（同执行列表【撤回】【审批】口径）；
- *  主任务撤回的任务不渲染操作按钮。 */
-export const WORK_ACTION_KEYS = ['execute', 'edit', 'withdraw', 'review'] as const;
-export type WorkAction = typeof WORK_ACTION_KEYS[number];
-export const workRowActions = computed<{ id: string; kind: WorkTaskKind; actions: WorkAction[] }[]>(() => mySubtasks().map(row => {
-  let actions: WorkAction[] = [];
-  if (childLocked(row.project, row.status)) actions = [];
-  else if (row.status === 'active' && row.returnedFromReview) actions = ['edit'];
-  else if (row.status === 'pending' || row.status === 'active') actions = ['execute'];
-  else if (row.status === 'submitting' || row.status === 'rejected') actions = ['edit'];
-  else if (row.status === 'reviewing') {
-    if (canParticipateRow(row) || isReviewerRow(row)) actions.push('withdraw');
-    if (isReviewerRow(row)) actions.push('review');
-  }
-  return { id: row.id, kind: row.kind, actions };
-}));
+  return result;
+});
+export const workRows=computed<WorkRow[]>(()=>pendingWork.value);
+export const workRowActions=computed(()=>pendingWork.value.map(row=>({id:row.id,kind:row.type,actions:row.actions})));
 /** 撤回待办任务：与各执行模块的撤回逻辑一致（仅审批中、提交人视角可撤回）。 */
 export function withdrawWorkTask(kind: WorkTaskKind, id: string): boolean {
   if (kind === 'vehicle') {

@@ -10,7 +10,7 @@ import WorkbenchChart from '../components/WorkbenchChart.vue';
 import { donut, bars, type ChartPalette } from '../data/charts';
 import { useI18n } from 'vue-i18n';
 import { taskMetrics, sectionMetrics, subtaskMetrics, materials, groups, workRows, workRowActions, withdrawWorkTask, activities, STATUS_CODES, WORK_TASK_TYPES, WORK_TYPE_KEYS, ACTIVITY_MODULE_KEYS, type Metric, type WorkRow, type WorkTaskKind, type WorkAction } from '../data/workbench';
-import { childDisplayStatus } from '../../projects/data/suspension';
+import { childDisplayStatus, isReturnedForRevision } from '../../projects/data/suspension';
 import AppStatusTag from '../../../design/components/AppStatusTag.vue';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import { statusRole } from '../../../shared/status';
@@ -44,22 +44,23 @@ const search = ref('');
 const status = ref('');
 const taskType = ref('');
 /** 待办任务筛选（2026-12-17 用户裁决）：状态筛选与列显示同为派生口径（主任务撤回后按已撤回筛选命中，按原状态筛不出，所见即所得）；任务类型可选筛选；搜索覆盖编号 / 名称 / 法规。 */
-const filtered = computed(()=>workRows.value.filter(r=>(!status.value||childDisplayStatus(r.project || r.projectId || '', r.status)===status.value)&&(!taskType.value||r.type===taskType.value)&&`${r.id} ${r.name} ${r.regulation}`.toLowerCase().includes(search.value.trim().toLowerCase())));
+const filtered = computed(()=>workRows.value.filter(r=>(!status.value||childDisplayStatus(r.project || r.projectId || '', r.status)===status.value)&&(!taskType.value||r.type===taskType.value)&&`${r.project} ${r.name} ${r.regulation}`.toLowerCase().includes(search.value.trim().toLowerCase())));
 
 interface QueueColumn { title: string; dataIndex: string; slotName?: string; width?: number; fixed?: 'right'; ellipsis?: boolean }
 /** 待办任务列（2026-12-16 用户裁决）：任务类型列；列宽按内容单行显示调整（不换行，超长省略悬停可见）；操作列固定右侧。 */
-const COLUMN_WIDTHS: Record<string, number> = { projectId: 160, name: 260, type: 110, regulation: 130, status: 110, date: 130, action: 100 };
+const COLUMN_WIDTHS: Record<string, number> = { dimension:110, projectId: 160, name: 260, type: 110, regulation: 130, status: 110, date: 130, action: 100 };
 const columns = computed<QueueColumn[]>(()=>{
-  const list: { key: 'projectId' | 'name' | 'type' | 'regulation' | 'status' | 'date' | 'action'; label: string }[] = [
+  const list: { key: 'projectId' | 'name' | 'type' | 'regulation' | 'status' | 'date' | 'action' | 'dimension'; label: string }[] = [
     { key: 'projectId', label: t('wb.projectId') },
     { key: 'name', label: t('wb.name') },
     { key: 'type', label: t('wb.taskType') },
+    { key: 'dimension', label: t('wb.dimension') },
     { key: 'regulation', label: t('wb.regulation') },
     { key: 'status', label: t('wb.status') },
-    { key: 'date', label: t('wb.date') },
+    { key: 'date', label: t('vehicle.end') },
     { key: 'action', label: t('wb.action') },
   ];
-  return list.map(({key,label})=>({title:label,dataIndex:key,slotName:key==='type'||key==='status'||key==='action'?key:undefined,width:COLUMN_WIDTHS[key],ellipsis:key==='name',fixed:key==='action'?('right' as const):undefined}));
+  return list.map(({key,label})=>({title:label,dataIndex:key,slotName:key==='type'||key==='status'||key==='action'||key==='dimension'?key:undefined,width:COLUMN_WIDTHS[key],ellipsis:key==='name',fixed:key==='action'?('right' as const):undefined}));
 });
 /** 待办任务操作（2026-12-16 用户裁决）：与任务执行子项行操作同一规则；主任务撤回（已撤回闩锁）不渲染操作。 */
 function rowActions(row: WorkRow): { action: WorkAction; actions: WorkAction[] } {
@@ -72,7 +73,7 @@ function typeLabel(kind: WorkTaskKind) { return t(WORK_TYPE_KEYS[kind]); }
 function runAction(row: WorkRow, action: WorkAction) {
   if (action === 'withdraw') { withdrawRow.value = row; return; }
   const module = row.type === 'reports' ? 'reports' : row.type;
-  void router.push(`/tasks/${module}/${row.id}/${action}`);
+  void router.push({path:`/tasks/${module}/${row.id}/${action}`,query:row.dimension?{scope:row.dimension}:undefined});
 }
 const withdrawRow = ref<WorkRow>();
 function confirmWithdrawal() {
@@ -105,8 +106,8 @@ watch(filtered, () => { page.value = 1; });
       <section class="panel"><h2>{{ t('wb.regions') }}</h2><WorkbenchChart :option="bars(groups[2]!.rows,label,palette,t('wb.regulationsUnit'))" :summary="chartSummary(groups[2]!.rows)"/></section>
       <section class="panel"><h2>{{ t('wb.certificates') }}</h2><div class="certificates"><div v-for="kind in ['vehicle','part']" :key="kind"><h3>{{ label(kind) }}</h3><a-empty :description="t('wb.noCertificate')" /></div></div></section>
     </div>
-    <div class="bottom-grid"><section class="panel queue"><AppListToolbar :title="t('wb.todo')" :summary="t('wb.queueCount', {count: filtered.length})"/><!-- 筛选（2026-12-16 用户裁决）：无字段标签、无查询/重置按钮，控件实时过滤；可清除选择即恢复。 --><div class="queue-filters"><a-input-search v-model="search" allow-clear :placeholder="t('wb.search')" :aria-label="t('wb.search')"/><a-select v-model="status" allow-clear :aria-label="t('wb.status')" :placeholder="t('wb.all')"><a-option v-for="code in STATUS_CODES" :key="code" :value="code">{{ t(`taskStatus.${code}`) }}</a-option></a-select><a-select v-model="taskType" allow-clear :aria-label="t('wb.taskType')" :placeholder="t('wb.allTypes')"><a-option v-for="kind in WORK_TASK_TYPES" :key="kind" :value="kind">{{ typeLabel(kind) }}</a-option></a-select></div><a-table :columns="columns" :data="filtered.slice((page - 1) * pageSize, page * pageSize)" row-key="id" :pagination="false" :bordered="false" :scroll="{x:1000}"><template #type="{record}"><span class="queue-type">{{ typeLabel(record.type) }}</span></template><template #status="{record}"><AppStatusTag :role="statusRole(displayStatus(record), 'workbench')" :label="t(`taskStatus.${displayStatus(record)}`)"/></template><!-- 操作与任务执行子项一致（2026-12-16 用户裁决）：主任务撤回（已撤回闩锁）不渲染操作按钮，保持 - - 占位；其余按行状态渲染。 --><template #action="{record}"><span v-if="!rowActions(record).actions.length" class="wb-noop">- -</span><div v-else class="row-actions"><button v-for="action in rowActions(record).actions" :key="action" type="button" @click="runAction(record, action)">{{ t(`sections.${action}`) }}</button></div></template><template #empty><a-empty :description="t('wb.empty')"/></template></a-table><AppPagination v-model:current="page" v-model:page-size="pageSize" :total="filtered.length" /></section><section class="panel activity-panel"><h2>{{ t('wb.activity') }}</h2><ul v-if="activities.length" class="activity-list" :aria-label="t('wb.activity')"><li v-for="item in activities.slice(0, ACTIVITY_LIMIT)" :key="item.id" class="activity-row"><span class="activity-main"><span class="activity-module">【{{ t(ACTIVITY_MODULE_KEYS[item.module]) }}】</span><span class="activity-action">{{ t(`wb.${item.action}`) }}</span><span class="activity-content"><span class="activity-actor">{{ item.actor }}</span> <span class="activity-verb">{{ t(`wb.activityVerb.${item.action}`) }}</span> <span class="activity-target">{{ item.target }}</span></span></span><time class="activity-time" :datetime="item.time.replace(' ', 'T')">{{ item.time }}</time></li></ul><a-empty v-else :description="t('designSystem.empty')" /></section></div>
-    <ConfirmDialog :visible="!!withdrawRow" :title="t('taskWithdrawal.childConfirm', { name: withdrawRow?.name || withdrawRow?.id })" :description="t('taskWithdrawal.childDescription')" @update:visible="!$event && (withdrawRow = undefined)" @confirm="confirmWithdrawal" />
+    <div class="bottom-grid"><section class="panel queue"><AppListToolbar :title="t('wb.todo')" :summary="t('wb.queueCount', {count: filtered.length})"/><!-- 筛选（2026-12-16 用户裁决）：无字段标签、无查询/重置按钮，控件实时过滤；可清除选择即恢复。 --><div class="queue-filters"><a-input-search v-model="search" allow-clear :placeholder="t('wb.search')" :aria-label="t('wb.search')"/><a-select v-model="status" allow-clear :aria-label="t('wb.status')" :placeholder="t('wb.all')"><a-option v-for="code in STATUS_CODES" :key="code" :value="code">{{ t(`taskStatus.${code}`) }}</a-option></a-select><a-select v-model="taskType" allow-clear :aria-label="t('wb.taskType')" :placeholder="t('wb.allTypes')"><a-option v-for="kind in WORK_TASK_TYPES" :key="kind" :value="kind">{{ typeLabel(kind) }}</a-option></a-select></div><a-table :columns="columns" :data="filtered.slice((page - 1) * pageSize, page * pageSize)" row-key="key" :pagination="false" :bordered="false" :scroll="{x:1000}"><template #dimension="{record}">{{ record.dimension ? t(record.dimension==='section'?'mergedExecution.sectionTab':'mergedExecution.legalTab') : '—' }}</template><template #type="{record}"><span class="queue-type">{{ typeLabel(record.type) }}</span></template><template #status="{record}"><AppStatusTag :role="statusRole(displayStatus(record), 'workbench')" :label="isReturnedForRevision(record.project || record.projectId || '', record.status, record.returnedFromReview) ? t('taskWithdrawal.reworkStatus') : t(`taskStatus.${displayStatus(record)}`)"/></template><!-- 操作与任务执行子项一致（2026-12-16 用户裁决）：主任务撤回（已撤回闩锁）不渲染操作按钮，保持 - - 占位；其余按行状态渲染。 --><template #action="{record}"><span v-if="!rowActions(record).actions.length" class="wb-noop">- -</span><div v-else class="row-actions"><button v-for="action in rowActions(record).actions" :key="action" type="button" @click="runAction(record, action)">{{ action==='submit' ? t('vehicle.submit') : t(`sections.${action}`) }}</button></div></template><template #empty><a-empty :description="t('wb.empty')"/></template></a-table><AppPagination v-model:current="page" v-model:page-size="pageSize" :total="filtered.length" /></section><section class="panel activity-panel"><h2>{{ t('wb.activity') }}</h2><ul v-if="activities.length" class="activity-list" :aria-label="t('wb.activity')"><li v-for="item in activities.slice(0, ACTIVITY_LIMIT)" :key="item.id" class="activity-row"><span class="activity-main"><span class="activity-module">【{{ t(ACTIVITY_MODULE_KEYS[item.module]) }}】</span><span class="activity-action">{{ t(`wb.${item.action}`) }}</span><span class="activity-content"><span class="activity-actor">{{ item.actor }}</span> <span class="activity-verb">{{ t(`wb.activityVerb.${item.action}`) }}</span> <span class="activity-target">{{ item.target }}</span></span></span><time class="activity-time" :datetime="item.time.replace(' ', 'T')">{{ item.time }}</time></li></ul><a-empty v-else :description="t('designSystem.empty')" /></section></div>
+    <ConfirmDialog :visible="!!withdrawRow" :ok-text="t('taskWithdrawal.submissionAction')" :title="t('taskWithdrawal.submissionConfirm', { name: withdrawRow?.name || withdrawRow?.id })" :description="t('taskWithdrawal.childDescription')" @update:visible="!$event && (withdrawRow = undefined)" @confirm="confirmWithdrawal" />
   </main>
 </template>
 <style scoped>

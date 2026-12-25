@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { sectionRows, legalAction, legalSubmitReady, legalSubmitBlockedReason, sectionCanFill } from '../data/sectionExecution';
+import { sectionRows, legalNeedsAttention, legalAction, legalSubmitReady, legalSubmitBlockedReason, sectionHasEditableFields, sectionCanFill } from '../data/sectionExecution';
 import TaskExportDialog, { type TaskExportSource } from './TaskExportDialog.vue';
-import { childDisplayStatus, childLocked } from '../../projects/data/suspension';
+import { childDisplayStatus, childLocked, isReturnedForRevision } from '../../projects/data/suspension';
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
@@ -68,7 +68,7 @@ function options(key: Key): string[] {
 }
 function optionLabel(key: Key, value: string) { return key === 'status' ? t(`taskStatus.${value}`) : key === 'priority' ? t(`projects.${value}`) : value; }
 function regulations(row: Row) { return [...new Set(row.regulation.split('、').filter(Boolean))]; }
-function cell(row: Row, key: Key) { if (key === 'status') return t(`taskStatus.${childDisplayStatus(row.project, row.status)}`); return optionLabel(key, (key === 'id' ? row.project : row[key]) || '') || '—'; }
+function cell(row: Row, key: Key) { if (key === 'status') return isReturnedForRevision(row.project, row.status, row.returnedFromReview) ? t('taskWithdrawal.reworkStatus') : t(`taskStatus.${childDisplayStatus(row.project, row.status)}`); return optionLabel(key, (key === 'id' ? row.project : row[key]) || '') || '—'; }
 function compare(a: Row, b: Row, key: Key, order: string) {
   if(key==='status'){const rank=(row:Row)=>statusOrder.indexOf(childDisplayStatus(row.project,row.status) as TaskStatus);return (rank(a)-rank(b))*(order==='descend'?-1:1);}
   if (key==='progress') { const ratio=(row:Row)=>Number.parseFloat(row.progress?.split('(')[1] || '0');return (ratio(a)-ratio(b))*(order==='descend'?-1:1); }
@@ -87,8 +87,8 @@ const activeRelationship = ref<RelationshipTab>('all');
 function matchesRelationship(row: Row, tab: RelationshipTab): boolean {
   if (tab === 'pending') {
     if (childLocked(row.project,row.status) || ['completed','voided'].includes(childDisplayStatus(row.project,row.status))) return false;
-    if (dimension.value==='section') return ['pending','submitting','active'].includes(row.status) && canParticipate(row) && sectionCanFill(props.module,row.id);
-    return row.status==='reviewing'?isReviewer(row):['pending','submitting','active','rejected','withdrawn'].includes(row.status) && canParticipate(row);
+    if (dimension.value==='section') return canParticipate(row) && sectionHasEditableFields(props.module,row.id);
+    return legalNeedsAttention(props.module,row.id);
   }
   if (tab === 'handled') return (dimension.value==='legal'?['completed','voided']:['completed', 'withdrawn', 'voided']).includes(props.module === 'reports' ? childDisplayStatus(row.project,row.status) : row.status);
   if (tab === 'created') return row.owner === MOCK_CURRENT_USER.name || !!row.assignments?.some(group => assignmentIsMine(group, MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId));
@@ -118,7 +118,7 @@ const tableColumns = computed<TableColumnData[]>(() => [
 function sort(key: string, order: string) { sortKey.value = ((filterOrder as readonly string[]).includes(key) || key === 'progress') ? key as Key : undefined; direction.value = order === 'ascend' || order === 'descend' ? order : undefined; page.value = 1; }
 function actions(row: Row) {
   if (childLocked(row.project,row.status) || ['completed','voided'].includes(childDisplayStatus(row.project,row.status))) return [];
-  if (dimension.value === 'section') return row.status!=='withdrawn' && canParticipate(row) ? ['execute'] : [];
+  if (dimension.value === 'section') return row.status!=='withdrawn' && canParticipate(row) && sectionHasEditableFields(props.module,row.id) ? ['execute'] : [];
   if (row.status === 'reviewing') return [...(canParticipate(row) ? ['withdraw'] : []), ...(isReviewer(row) ? ['review'] : [])];
   return canParticipate(row) ? ['submit'] : [];
 }
@@ -132,7 +132,7 @@ function withdraw() {
   const row = withdrawing.value;
   // 撤回为执行人/提交人专属（2026-12-17 终版裁决）：仅执行人（含协作分工）可撤回审批中任务，审批人不可代撤回。
   if (!row || childLocked(row.project, row.status) || row.status !== 'reviewing' || !canParticipate(row)) { Message.warning(t('taskWithdrawal.changed')); withdrawing.value = undefined; return; }
-  try { legalAction(props.module,row.id,'withdraw'); withdrawing.value=undefined; Message.success(t('taskWithdrawal.success')); }
+  try { legalAction(props.module,row.id,'withdraw'); withdrawing.value=undefined; Message.success(t('taskWithdrawal.submissionSuccess')); }
   catch (error) { Message.error(error instanceof Error ? error.message : t('vehicle.actionFailed')); }
 }
 
@@ -189,7 +189,7 @@ async function exportRows() {
       <AppPagination v-model:current="page" v-model:page-size="pageSize" :total="results.length" />
       </div>
     </section>
-    <ConfirmDialog :visible="!!withdrawing" :title="t('taskWithdrawal.childConfirm', { name: withdrawing?.name || withdrawing?.id })" :description="t('mergedExecution.withdrawConfirm')" @update:visible="!$event && (withdrawing = undefined)" @confirm="withdraw" />
+    <ConfirmDialog :visible="!!withdrawing" :ok-text="t('taskWithdrawal.submissionAction')" :title="t('taskWithdrawal.submissionConfirm', { name: withdrawing?.name || withdrawing?.id })" :description="t('taskWithdrawal.childDescription')" @update:visible="!$event && (withdrawing = undefined)" @confirm="withdraw" />
     <ConfirmDialog v-model:visible="exportOpen" icon="info" :title="t('sections.exportNotice.title')" :description="[t('executionList.exportScope'), t('sections.exportNotice.line2')]" :ok-text="t('sections.exportNotice.confirm')" :ok-loading="exporting" :cancel-disabled="exporting" :dismissible="!exporting" @confirm="exportRows" />
   </div>
 </template>

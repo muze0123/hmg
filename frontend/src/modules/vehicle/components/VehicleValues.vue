@@ -12,7 +12,7 @@ import { tagRecords, tagOwnerName, DEFAULT_TAG_COLOR, normalizeTagColor } from '
 import { tagChipColors } from '../../tags/data/tagColor';
 import { assignmentIsMine, collaborationReady } from '../data/collaboration';
 import type { Entry, Vehicle, FillingAssignment } from '../data/vehicle';
-const props = withDefaults(defineProps<{ readonly: boolean; manager: boolean; parameterGroupsEditable?: boolean; actor: string; actorId?: string; fillingMode?: boolean; displayStatus?: string; showParts?: boolean; alwaysShowParts?: boolean; tableLabel?: string; lockedEntryIds?: readonly string[]; partLockedEntryIds?: readonly string[]; positiveEntryId?: string; positiveMessage?: string; instructions?: string; referenceDisabledHint?: string; referenceEntryIds?: readonly string[] }>(), { showParts: false, actorId: '' });
+const props = withDefaults(defineProps<{ readonly: boolean; manager: boolean; disabledReasons?: Record<string,string>; readonlyReason?: string; explainDisabled?: boolean; parameterGroupsEditable?: boolean; actor: string; actorId?: string; fillingMode?: boolean; displayStatus?: string; showParts?: boolean; alwaysShowParts?: boolean; tableLabel?: string; lockedEntryIds?: readonly string[]; partLockedEntryIds?: readonly string[]; positiveEntryId?: string; positiveMessage?: string; instructions?: string; referenceDisabledHint?: string; referenceEntryIds?: readonly string[] }>(), { showParts: false, actorId: '' });
 const canManageParameters = computed(()=>props.manager || !!props.parameterGroupsEditable);
 const task = defineModel<Vehicle>({ required: true });
 const emit = defineEmits<{ change: []; save: [done: (success: boolean) => void, review: boolean] }>();
@@ -36,6 +36,10 @@ const notice = computed(() => {
   return '';
 });
 function groupState(group: FillingAssignment) {
+  if(props.instructions){
+    const entries=task.value.entries.filter(entry=>entry.tag===group.tag);
+    if(entries.length && entries.every(entry=>(task.value.rowIds || []).every((_,row)=>!invalid(entry,row) && !partInvalid(entry)))) return 'complete';
+  }
   if (props.displayStatus === 'rejected') return 'returned';
   if (group.status === 'submitted') return 'submitted';
   return group.status === 'filling' || task.value.entries.some(entry => entry.tag === group.tag && entry.format !== 'ordered' && entry.values.some((_,row) => hasValue(entry,row))) ? 'filling' : 'pending';
@@ -69,6 +73,21 @@ function isReferenceEntry(entry:Entry) {
   return !!schema && (['vehicle','technical','testing','report'] as const).some(kind=>!!schema[kind]);
 }
 function referenceDisabled(entry:Entry){return !!props.referenceDisabledHint && isReferenceEntry(entry);}
+function disabledReason(entry:Entry):string {
+  if(referenceDisabled(entry)) return props.referenceDisabledHint || '';
+  if(!(props.explainDisabled || props.fillingMode) || entryEditable(entry)) return '';
+  if(props.readonlyReason) return props.readonlyReason;
+  if(props.disabledReasons?.[entry.id || '']) return props.disabledReasons[entry.id || '']!;
+  if(props.readonly) return t('editingHints.readonly');
+  if(submitting.value) return t('editingHints.saving');
+  if(entry.format==='ordered') return t('editingHints.ordered');
+  if(isReferenceEntry(entry)) return t('editingHints.reference');
+  if(props.lockedEntryIds?.includes(entry.id || '')) return t('editingHints.locked');
+  if(!isMine(groupFor(entry))) return t('editingHints.owner',{owner:tagOwnerName(groupFor(entry)?.owner || '') || t('vehicleCollab.unassigned')});
+  if(groupFor(entry)?.status==='submitted') return t('editingHints.submitted');
+  return t('editingHints.readonly');
+}
+
 function entryEditable(entry: Entry) { return !props.readonly && !submitting.value && isMine(groupFor(entry)) && groupFor(entry)?.status !== 'submitted' && entry.format !== 'ordered' && !isReferenceEntry(entry) && !props.lockedEntryIds?.includes(entry.id || ''); }
 function partEditable(entry: Entry) { return !props.readonly && !submitting.value && isMine(groupFor(entry)) && groupFor(entry)?.status !== 'submitted' && entry.partsCertificate === 'yes' && !props.partLockedEntryIds?.includes(entry.id || ''); }
 /** 仅当任务配置项中确有「零部件证书=是」的字段时才展示零部件列；报告模版不含该属性，恒不展示。 */
@@ -163,7 +182,7 @@ defineExpose({ validate, submitMine, ready, overlayDirty, hasMineFields, mineSub
         <button v-for="group in orderedGroups" :key="group.tag" type="button" role="tab" class="assignment-tab" :aria-selected="selectedTag===group.tag" :tabindex="selectedTag===group.tag?0:-1" :disabled="imageBusy" aria-controls="configuration-fields" :data-tag="group.tag" @click="selectTag(group.tag)">
           <span class="matrix-tag" :style="tagColor(group.tag)">{{ label(group) }}</span><span class="assignment-owner">{{ tagOwnerName(group.owner) }}<span v-if="isMine(group)">（{{ t('configurationMatrix.me') }}）</span></span>
           <span class="assignment-count">（{{ task.entries.filter(entry=>entry.tag===group.tag).length }}）</span>
-          <span class="assignment-state" :class="`is-${groupState(group)}`"><span class="assignment-dot" />{{ t(`vehicleCollab.${groupState(group)}`) }}</span>
+          <span class="assignment-state" :class="`is-${groupState(group)}`"><span class="assignment-dot" />{{ groupState(group)==='complete' ? t('configurationMatrix.states.complete') : t(`vehicleCollab.${groupState(group)}`) }}</span>
           <a-tooltip v-if="group.reason" :content="group.reason"><IconInfoCircle class="return-indicator" :aria-label="group.reason" /></a-tooltip>
         </button>
       </div>
@@ -215,7 +234,7 @@ defineExpose({ validate, submitMine, ready, overlayDirty, hasMineFields, mineSub
               <span v-else class="part-not-required">—</span>
             </td>
             <td class="col-value" :data-invalid="errors.includes(key(entry,activeIndex))">
-              <a-tooltip :content="referenceDisabledHint" :disabled="!referenceDisabled(entry) || entry.format==='table'"><div class="value-control" :class="{'is-readonly':!entryEditable(entry),'is-invalid':errors.includes(key(entry,activeIndex)),'is-reference-disabled':referenceDisabled(entry),'is-reference-table':referenceDisabled(entry) && entry.format==='table'}" :tabindex="referenceDisabled(entry) && entry.format!=='table' ? 0 : undefined" :aria-label="referenceDisabled(entry) ? referenceDisabledHint : undefined">
+              <a-tooltip :content="disabledReason(entry)" :disabled="!disabledReason(entry) || (referenceDisabled(entry) && entry.format==='table')"><div class="value-control" :class="{'has-disabled-reason':!!disabledReason(entry) && !referenceDisabled(entry),'is-readonly':!entryEditable(entry),'is-invalid':errors.includes(key(entry,activeIndex)),'is-reference-disabled':referenceDisabled(entry),'is-reference-table':referenceDisabled(entry) && entry.format==='table'}" :tabindex="disabledReason(entry) && !(referenceDisabled(entry) && entry.format==='table') ? 0 : undefined" :aria-label="disabledReason(entry) || undefined">
                 <a-input v-if="entry.format==='ordered'" :model-value="String(activeIndex+1)" disabled :input-attrs="{'aria-label':`${entry.name} ${activeIndex+1}`}" />
                 <RichValue readonly-as-editor v-else-if="entry.format==='rich'" :key="`${entryId(entry)}-${activeId}-${locale}`" :ref="instance=>richRef(entry,instance)" :model-value="entry.values[activeIndex] || ''" :readonly="!entryEditable(entry)" :input-id="`rich-${entryId(entry)}-${activeId}`" :label="`${entry.name} ${activeIndex+1}`" @update:model-value="value=>setValue(entry,activeIndex,value)" />
                 <ParameterTableValue v-else-if="entry.format==='table'" :reference-disabled-hint="referenceDisabled(entry) ? referenceDisabledHint : undefined" :model-value="entry.values[activeIndex] || ''" :columns="entry.columns || []" :readonly="!entryEditable(entry)" :label="`${entry.name} ${activeIndex+1}`" :input-prefix="`${entryId(entry)}-${activeId}`" @update:model-value="value=>setValue(entry,activeIndex,value)" />
@@ -242,7 +261,7 @@ defineExpose({ validate, submitMine, ready, overlayDirty, hasMineFields, mineSub
 .assignment-tab:hover { background:var(--app-fill-1); }.assignment-tab:focus-visible { outline:2px solid var(--app-color-primary); outline-offset:-3px; }
 .assignment-owner { color:var(--color-text-1); }.assignment-count { color:inherit; }.assignment-tab .matrix-tag { padding:2px 8px; }
 .assignment-state { display:inline-flex; align-items:center; gap:4px; font-size:var(--mt-ds-font-caption); }.assignment-dot { width:5px; height:5px; background:currentColor; border-radius:50%; }
-.assignment-state.is-submitted { color:var(--app-color-success); }.assignment-state.is-filling { color:var(--app-color-warning); }.configuration-fields { min-width:0; width:100%; }
+.assignment-state.is-complete,.assignment-state.is-submitted { color:var(--app-color-success); }.assignment-state.is-filling { color:var(--app-color-warning); }.configuration-fields { min-width:0; width:100%; }
 .assignment-summary { display:flex; align-items:center; flex-wrap:wrap; gap:var(--mt-ds-space-2); font-weight:var(--mt-ds-weight-body); }
 .assignment-separator,.assignment-state { color:var(--color-text-3); }.assignment-state.is-complete { color:var(--app-color-success); }
 .matrix-tag { display:inline-flex; align-items:center; padding:2px 8px; border-radius:var(--mt-ds-radius-sm,2px); color:var(--matrix-tag-fg); background:var(--matrix-tag-bg); font-size:var(--mt-ds-font-caption); font-weight:var(--mt-ds-weight-body); white-space:nowrap; }
@@ -266,6 +285,8 @@ defineExpose({ validate, submitMine, ready, overlayDirty, hasMineFields, mineSub
 .parameter-tab>span:first-child { color:var(--color-text-1); }.parameter-tab.is-current>span:first-child { color:var(--app-color-primary); }.parameter-state { font-size:var(--mt-ds-font-caption); }.parameter-dot { width:6px; height:6px; border-radius:50%; background:currentColor; }
 .parameter-action.arco-btn { display:inline-grid; place-items:center; width:28px; height:28px; padding:0; color:var(--color-text-3); }.parameter-action.arco-btn:hover { color:var(--app-color-primary); }.parameter-action :deep(.arco-icon) { font-size:18px; }
 .value-control { min-width:0; }
+.value-control.has-disabled-reason { cursor:not-allowed; }
+.value-control.has-disabled-reason :deep(*) { pointer-events:none; }
 .value-control.is-readonly.is-reference-disabled:not(.is-reference-table) { background:var(--color-fill-2); color:var(--color-text-3); cursor:not-allowed; }
 .value-control.is-reference-disabled:not(.is-reference-table) :deep(*) { pointer-events:none; cursor:inherit; }
 .value-control.is-reference-disabled:focus-visible { outline:2px solid var(--app-accent); outline-offset:2px; }.value-control :deep(.arco-input-number) { width:100%; }.value-control.is-readonly { background:transparent; color:var(--color-text-1); }.value-control.is-readonly :deep(.rich-preview) { min-height:var(--mt-ds-control-height); padding:var(--mt-ds-space-2); }

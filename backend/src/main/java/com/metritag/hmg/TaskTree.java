@@ -15,6 +15,8 @@ public class TaskTree {
  public Node root;
  /** Persists through resubmission until the owner confirms execution configuration. */
  public boolean descendantsPaused;
+ public record Withdrawal(String source, String scope, String actor, String reason, Instant time, int round) {}
+ public Withdrawal withdrawal;
  public List<History> history = new ArrayList<>();
 
  /**
@@ -61,7 +63,10 @@ public class TaskTree {
  public boolean isPaused(Node node) {
   return node != null && node != root && (descendantsPaused || root.state == State.WITHDRAWN);
  }
- public void requireAvailable(Node node) { require(!isPaused(node), "Main task withdrawn; task is read-only"); }
+ public void requireAvailable(Node node) {
+  require(root.state != State.WITHDRAWN, "Task withdrawn in OpenData; redispatch is required");
+  require(!isPaused(node), "Main execution recalled; task is read-only until reconfigured");
+ }
  public Node node(String id) { return find(root, id); }
  private Node find(Node current, String id) {
   if (current.id.equals(id)) return current;
@@ -79,13 +84,14 @@ public class TaskTree {
   require(node.executor.equals(actor), "Only the assigned executor may start submission");
   require(node.state == State.ACTIVE || node.state == State.REJECTED || node.state == State.WITHDRAWN,
    "Only an editable task may enter draft submission");
-  node.state = State.SUBMITTING;
+  if (!(node == root && node.reworkRequired)) node.state = State.SUBMITTING;
   record(node, "SUBMIT_DRAFT", actor, "");
  }
 
  public void submit(Node node, String actor) {
   requireAvailable(node);
   requireDependencies(node);
+  require(!(node == root && node.reworkRequired), "Confirm execution configuration before resubmitting");
   require(node.executor.equals(actor), "Only the assigned executor may submit");
   if (node.level == Level.SECTION && node.reworkRequired) {
    node.approvalRound = Math.max(1,node.approvalRound) + 1;
@@ -117,19 +123,38 @@ public class TaskTree {
  public void withdraw(Node node, String actor) {
   requireAvailable(node);
   require(node.executor.equals(actor), "Only the assigned executor may withdraw");
-  require(node.state == State.REVIEWING || node.state == State.SUBMITTING,
+  require(node.state == State.REVIEWING || node != root && node.state == State.SUBMITTING,
    "Only a submitted task may be withdrawn");
   require(node.reviewStep == 0, "A task with approvals cannot be withdrawn");
   if (node == root) {
-   node.state = State.WITHDRAWN;
+   node.state = State.ACTIVE;
+   node.reworkRequired = true;
    descendantsPaused = true;
+   withdrawal = new Withdrawal("hmg", "execution", actor, "Execution recalled for changes", Instant.now(), node.approvalRound);
+   for (Node child : allNodes()) child.approvalId = null;
   } else {
    node.state = State.ACTIVE;
    if (node.level == Level.SECTION) node.reworkRequired = true;
    else node.approvalRound = Math.max(1,node.approvalRound) + 1;
   }
   node.approvalId = null;
-  record(node, "WITHDRAW", actor, "");
+  record(node, node == root ? "RECALL_EXECUTION" : "WITHDRAW", actor, node == root ? "Execution recalled for changes" : "");
+ }
+
+ /** Confirm a recalled execution while retaining values and starting fresh approval rounds. */
+ public void confirmExecutionRework(String actor) {
+  if (!root.reworkRequired) { descendantsPaused = false; return; }
+  require(root.executor.equals(actor), "Only the executor may confirm execution");
+  root.approvalRound = Math.max(1, root.approvalRound) + 1;
+  root.reworkRequired = false; root.state = State.ACTIVE; root.approvalId = null;
+  descendantsPaused = false;
+  for (Node child : allNodes()) if (child != root && child.state != State.VOIDED) {
+   child.approvalRound = Math.max(1, child.approvalRound) + 1;
+   child.reviewStep = 0; child.approvalId = null;
+   // Newly configured empty sections still require execution configuration.
+   child.state = child.level == Level.SECTION && child.children.isEmpty() ? State.PENDING : State.REVIEWING;
+   if (child.state == State.REVIEWING && (child.workflowInstanceId != null || child.workflowRevision != null)) child.approvalId = approvalId(child);
+  }
  }
 
  /** Owner voids a task that has not been approved. Terminal. */

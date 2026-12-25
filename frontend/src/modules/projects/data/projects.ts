@@ -47,7 +47,14 @@ export interface TaskExecutionDraft {
   tasks: { code: string; enabled: boolean; target: string; template: string; executor?: string; reviewer?: string }[];
 }
 
+export interface TaskWithdrawal {
+  source: 'hmg' | 'opendata';
+  scope: 'execution' | 'task';
+  actor: string; time: string; reason: string; round: number;
+}
+
 export interface TaskHistoryEvent {
+  withdrawal?: TaskWithdrawal;
   round?: number;
   id: string;
   action: 'create' | 'draft' | 'execute' | 'review' | 'resubmit' | 'approve' | 'reject' | 'complete' | 'pause' | 'withdraw' | 'void';
@@ -66,6 +73,10 @@ export interface Project {
   regulationCountry?: string;
   regulations?: string[];
   descendantsPaused?: boolean;
+  /** HMG execution recall keeps the task active and gates child writes until resubmission. */
+  executionRework?: boolean;
+  executionRound?: number;
+  withdrawal?: TaskWithdrawal;
   /** All section approvals finished; the main task awaits its own approval. */
   sectionApprovalReady?: boolean;
   executionDraft?: TaskExecutionDraft;
@@ -154,6 +165,7 @@ export function deriveSectionStatus(subTasks: SubTask[]): ProjectStatus {
  */
 export function projectStatus(record: Project): ProjectStatus {
   if (record.status === 'withdrawn' || record.status === 'voided' || record.status === 'rejected' || record.status === 'completed') return record.status;
+  if (record.executionRework) return 'active';
   if (record.sectionApprovalReady) return 'reviewing';
   if (record.subTasks.length && record.subTasks.every(task => task.status === 'completed')) return 'reviewing';
   if (record.type !== 'section') return record.status;
@@ -165,7 +177,7 @@ export function projectStatus(record: Project): ProjectStatus {
 
 /** 分项/子项状态变化后同步主任务聚合状态：全部分项通过 → 审批中；退回返工 → 回到进行中。 */
 export function syncProjectApproval(record: Project) {
-  if (!record || ['withdrawn', 'voided', 'rejected', 'completed'].includes(record.status)) return;
+  if (!record || record.executionRework || ['withdrawn', 'voided', 'rejected', 'completed'].includes(record.status)) return;
   if (record.subTasks.length && record.subTasks.every(task => task.status === 'completed')) {
     // 进入审批中时必须存在审批人（OpenData 流程配置快照；历史/缺省记录按演示默认值补齐）。
     record.reviewer ||= '李四';
@@ -185,12 +197,15 @@ export function withdrawProject(id: string): boolean {
   const record = projects.value.find(task => task.id === id);
   if (!record || projectStatus(record) !== 'reviewing' || record.owner !== MOCK_CURRENT_USER.name) return false;
   const time = nowText();
-  record.status = 'withdrawn';
+  record.status = 'active';
+  record.executionRework = true;
+  record.sectionApprovalReady = false;
   record.descendantsPaused = true;
+  record.withdrawal = { source: 'hmg', scope: 'execution', actor: MOCK_CURRENT_USER.name, time, reason: 'executionRecall', round: record.executionRound ?? 1 };
   record.updater = MOCK_CURRENT_USER.name;
   record.updatedAt = time;
   record.history ??= [];
-  record.history.push({ id: crypto.randomUUID(), action: 'withdraw', actor: MOCK_CURRENT_USER.name, time, taskCodes: [], taskName: record.name });
+  record.history.push({ id: crypto.randomUUID(), action: 'withdraw', actor: MOCK_CURRENT_USER.name, time, taskCodes: [], taskName: record.name, withdrawal: { ...record.withdrawal }, round: record.withdrawal.round });
   return true;
 }
 
@@ -263,7 +278,7 @@ export function createProject(input: CreateProjectInput): Project {
 /** 编辑任务（需求2）：仅更新抽屉内的基础字段，系统自动刷新更新人 / 更新时间 */
 export function updateProject(id: string, patch: Partial<Pick<Project, 'name' | 'description' | 'priority' | 'deadline' | 'orchestrationId' | 'attachments'>>): void {
   const record = projects.value.find((item) => item.id === id);
-  if (!record) return;
+  if (!record || record.status === 'withdrawn') return;
   Object.assign(record, patch, { updater: MOCK_CURRENT_USER.name, updatedAt: nowText() });
 }
 
@@ -440,6 +455,9 @@ for (const task of seeds) {
   if (task.subTasks.length) Object.assign(task, fixtureRegulationScope(task.id));
   ensureSectionSeeds(task.id, task.subTasks);
 }
+for (const task of seeds.filter(task => task.status === 'withdrawn')) {
+  task.withdrawal = { source: 'opendata', scope: 'task', actor: task.updater, time: task.updatedAt, reason: 'platformRecall', round: 1 };
+}
 // Section fixtures are linked before exporting task state, so direct loads of either module agree.
 for (const task of seeds) {
   const sections = sectionSeeds.filter(row => row.project === task.id);
@@ -503,6 +521,7 @@ for (const task of seeds) {
     event('final-approve', 'approve', '2026-11-12 09:00:00', people[1]!);
     event('complete', 'complete', '2026-11-12 10:00:00', task.owner);
   }
+  for (const entry of history) if (entry.action === 'withdraw' && !entry.taskCodes.length && task.withdrawal) entry.withdrawal = { ...task.withdrawal };
   task.history = history.sort((a, b) => a.time.localeCompare(b.time));
   task.updatedAt = task.history[task.history.length - 1]!.time;
   task.updater = task.history[task.history.length - 1]!.actor;
@@ -662,5 +681,8 @@ for (const [index, scenario] of todoScenarios.entries()) {
   const task = build(todoSeedBase + index, { name: scenario.name, status: scenario.status, type: 'standalone', priority: 'medium', owner: MOCK_CURRENT_USER.name });
   task.history = [{ id: `${task.id}-create`, action: 'create', actor: task.creator, time: task.createdAt, taskCodes: [], taskName: task.name }];
   seeds.push(task);
+}
+for (const task of seeds) if (task.withdrawal) for (const entry of task.history ?? []) {
+  if (entry.action === 'withdraw' && !entry.taskCodes.length) entry.withdrawal ??= { ...task.withdrawal };
 }
 export const projects = ref<Project[]>(seeds);

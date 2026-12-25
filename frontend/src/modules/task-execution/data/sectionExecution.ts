@@ -163,6 +163,22 @@ export function sectionCanFill(module: Module, id: string) {
   const rows = children(module).filter(row => row.sectionItemId === id);
   return rows.length > 0 && !rows.some(row => childLocked(row.project, row.status) || mainTaskClosed(row.project)) && !['completed','voided','withdrawn'].includes(sectionStatus(module,id)) && (module === 'testing' || !rows.some(row => pendingDependencies(row).length));
 }
+export function sectionHasEditableFields(module: Module, id: string) {
+  if(!sectionCanFill(module,id)) return false;
+  const section=items.find(item=>item.id===id);
+  return !!section && fieldsFor(module,id).some(field=>field.entry.format!=='ordered' && !isReferenceField(module,field) && !locks(module,field).length && [MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(nameOf(section.tagOwners?.[field.entry.tag] || section.executor)));
+}
+/** Actionable work only; optional withdrawal is not a pending obligation. */
+export function legalNeedsAttention(module: Module, id: string) {
+  const row=children(module).find(row=>row.id===id);
+  if(!row || childLocked(row.project,row.status) || mainTaskClosed(row.project) || ['completed','voided'].includes(row.status)) return false;
+  const section=items.find(item=>item.id===row.sectionItemId);
+  if(!section || ['withdrawn','voided'].includes(section.status)) return false;
+  if(row.status==='reviewing') return [MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(row.reviewer);
+  if(legalSubmitReady(module,id)) return true;
+  if(!['pending','active','submitting','rejected','withdrawn'].includes(row.status) || !sectionCanFill(module,section.id)) return false;
+  return fieldsFor(module,section.id).some(field=>field.sources.some(source=>source.child===id) && field.entry.format!=='ordered' && !isReferenceField(module,field) && !locks(module,field).length && [MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(nameOf(section.tagOwners?.[field.entry.tag] || section.executor)));
+}
 export function sectionDraft(module: Module, id: string): Vehicle | undefined {
   const first = children(module).find(row => row.sectionItemId === id); if (!first) return;
   const section = items.find(section => section.id === id)!;

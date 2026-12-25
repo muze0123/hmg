@@ -27,11 +27,11 @@ const editOpen = ref(false);
 const reviewing = computed(() => !!record.value
   && status.value === 'reviewing' && record.value.reviewer === MOCK_CURRENT_USER.name);
 const canWithdraw = computed(() => status.value === 'reviewing' && record.value?.owner === MOCK_CURRENT_USER.name);
-const canResubmit = computed(() => status.value === 'withdrawn' && record.value?.owner === MOCK_CURRENT_USER.name);
+const canResubmit = computed(() => status.value === 'active' && !!record.value?.executionRework && record.value?.owner === MOCK_CURRENT_USER.name);
 const withdrawalVisible = ref(false);
 function confirmWithdrawal() {
   if (!canWithdraw.value || !record.value || busy.value) return;
-  if (withdrawProject(record.value.id)) { withdrawalVisible.value = false; Message.success(t('taskWithdrawal.success')); }
+  if (withdrawProject(record.value.id)) { withdrawalVisible.value = false; Message.success(t('taskWithdrawal.executionSuccess')); }
   else Message.warning(t('taskWithdrawal.changed'));
 }
 const approval = ref<'completed' | 'rejected'>();
@@ -71,7 +71,7 @@ async function confirmApproval() {
     <template v-if="reviewing || canWithdraw || canResubmit || ['pending','submitting','rejected'].includes(status)" #actions>
     <a-space>
       <a-button class="app-btn-neutral" :disabled="busy" @click="router.push('/projects')">{{ t('projectApproval.cancel') }}</a-button>
-      <a-button v-if="canWithdraw" class="app-btn-neutral" :disabled="busy" @click="withdrawalVisible=true">{{ t('taskWithdrawal.action') }}</a-button>
+      <a-button v-if="canWithdraw" class="app-btn-neutral" :disabled="busy" @click="withdrawalVisible=true">{{ t('taskWithdrawal.executionAction') }}</a-button>
       <a-button v-if="reviewing" class="app-btn-neutral" :disabled="busy" @click="openApproval('rejected')">{{ t('projectApproval.reject') }}</a-button>
       <a-button v-if="reviewing" type="primary" :loading="busy" @click="openApproval('completed')">{{ t('projectApproval.pass') }}</a-button>
       <a-button v-if="status === 'pending'" type="primary" @click="drawerOpen=true">{{ t('projects.execute') }}</a-button>
@@ -79,8 +79,9 @@ async function confirmApproval() {
     </a-space>
     </template>
   </AppDetailHeader>
+  <a-alert v-if="status === 'withdrawn' || record.executionRework" type="warning">{{ t(status === 'withdrawn' ? 'taskWithdrawal.notice' : 'taskWithdrawal.executionSelfNotice') }}</a-alert>
   <RejectionNotice :status="status" :reason="projectRejectionReason(record)" />
-  <ConfirmDialog v-model:visible="withdrawalVisible" :title="t('taskWithdrawal.confirm', { name: record.name })" :description="t('taskWithdrawal.description')" @confirm="confirmWithdrawal" />
+  <ConfirmDialog v-model:visible="withdrawalVisible" :title="t('taskWithdrawal.executionConfirm', { name: record.name })" :description="t('taskWithdrawal.executionDescription')" :ok-text="t('taskWithdrawal.executionAction')" @confirm="confirmWithdrawal" />
   <TaskDetailSection v-for="block in (['task', 'vehicles', 'regulations', 'sections', 'subtasks', 'timeline'] as const)" :key="block" :record="record" :block="block" />
   <TaskExecutionDrawer v-if="drawerOpen" v-model:visible="drawerOpen" :task-id="record.id" />
   <TaskExecutionDrawer v-if="editOpen" v-model:visible="editOpen" :task-id="record.id" edit />

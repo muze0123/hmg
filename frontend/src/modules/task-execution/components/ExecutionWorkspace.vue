@@ -3,7 +3,7 @@ import { executionActions } from '../../../shared/detailActions';
 import { appendReview, currentRejectionReason, dependencySources, pendingDependencies } from '../../../shared/executionDependencies';
 import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
 import TaskPauseNotice from '../../projects/components/TaskPauseNotice.vue';
-import { childLocked, childDisplayStatus } from '../../projects/data/suspension';
+import { childLocked, childDisplayStatus, isReturnedForRevision } from '../../projects/data/suspension';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import { useI18n } from 'vue-i18n';
@@ -69,7 +69,7 @@ async function confirmWithdrawal() {
   try {
     if(!withdrawExecution(props.module,draft.value.id,'submitter')){Message.warning(t('taskWithdrawal.changed'));return;}
     draft.value=JSON.parse(JSON.stringify(current.value)); dirty.value=false; withdrawVisible.value=false;
-    Message.success(t('taskWithdrawal.success'));
+    Message.success(t('taskWithdrawal.submissionSuccess'));
   }catch{Message.error(t('vehicle.actionFailed'));}finally{busy.value=false;}
 }
 // 2026-12-22 19:05 用户纠正：详情顶部【执行】/【编辑】始终跳转对应子页面（/execute、/edit），
@@ -112,7 +112,7 @@ function fieldLabel(key: typeof basics[number]) {
 function fieldValue(key: typeof basics[number]) {
   const record=draft.value;if(!record)return '—';
   if(key==='mainStatus')return t(`taskStatus.${projects.value.find(parent=>parent.id===record.project)?.status || record.sourceProject?.status || record.status}`);
-  if(key==='template')return record.templateSnapshot?.name || '—';if(key==='priority')return t(`projects.${record.priority}`);if(key==='status')return t(`taskStatus.${childDisplayStatus(record.project || '', record.status)}`);
+  if(key==='template')return record.templateSnapshot?.name || '—';if(key==='priority')return t(`projects.${record.priority}`);if(key==='status')return isReturnedForRevision(record.project || '', record.status, record.returnedFromReview) ? t('taskWithdrawal.reworkStatus') : t(`taskStatus.${childDisplayStatus(record.project || '', record.status)}`);
   if(key==='region')return t(`templates.regions.${record.region}`);if(key==='country')return t(`templates.countries.${record.country}`);if(key==='type')return t(`templates.vehicleTypes.${record.type}`);
   return record[key] || '—';
 }
@@ -179,7 +179,7 @@ window.addEventListener('beforeunload',beforeUnload);onBeforeUnmount(()=>window.
           <a-space v-if="fillingMode"><a-button class="app-btn-neutral" :disabled="busy" @click="router.push(base)">{{ t('templates.cancel') }}</a-button><a-button type="outline" class="app-btn-neutral draft-button" :disabled="!ready || !participant || valuesRef?.imageBusy" :loading="busy" @click="persist()">{{ t('vehicle.save') }}</a-button><a-button type="primary" :disabled="!participant || !ready || !valuesRef?.hasMineFields || valuesRef?.mineSubmitted || valuesRef?.imageBusy" :loading="busy" @click="submitCurrent">{{ t('vehicle.submit') }}</a-button></a-space>
           <a-space v-else-if="detailActions.length || activeMode || draft.status === 'completed' || draft.status === 'withdrawn' || blockedReferences.length">
             <a-button class="app-btn-neutral" :disabled="busy" @click="router.push(base)">{{ t('templates.cancel') }}</a-button>
-            <a-button v-if="detailActions.includes('withdraw')" class="app-btn-neutral" :disabled="busy" @click="withdrawVisible=true">{{ t('taskWithdrawal.action') }}</a-button>
+            <a-button v-if="detailActions.includes('withdraw')" class="app-btn-neutral" :disabled="busy" @click="withdrawVisible=true">{{ t('taskWithdrawal.submissionAction') }}</a-button>
             <a-button v-if="reviewing" class="app-btn-neutral" :disabled="busy || !ready" @click="openApproval('rejected')">{{ t('vehicle.reject') }}</a-button>
             <a-button v-if="reviewing" type="primary" :disabled="!ready" :loading="busy" @click="openApproval('completed')">{{ t('vehicle.pass') }}</a-button>
             <a-button v-for="action in detailActions.filter(action=>action==='execute'||action==='edit')" :key="action" type="primary" :disabled="busy" @click="openDetailAction(action as 'execute'|'edit')">{{ t(`sections.${action}`) }}</a-button>
@@ -201,7 +201,7 @@ window.addEventListener('beforeunload',beforeUnload);onBeforeUnmount(()=>window.
     </template>
     <a-empty v-else :description="t('projects.missing')" />
   </main>
-  <ConfirmDialog v-model:visible="withdrawVisible" :title="t('taskWithdrawal.childConfirm', { name: draft?.name || '' })" :description="t('taskWithdrawal.childDescription')" :ok-loading="busy" @confirm="confirmWithdrawal" />
+  <ConfirmDialog v-model:visible="withdrawVisible" :ok-text="t('taskWithdrawal.submissionAction')" :title="t('taskWithdrawal.submissionConfirm', { name: draft?.name || '' })" :description="t('taskWithdrawal.childDescription')" :ok-loading="busy" @confirm="confirmWithdrawal" />
   <a-modal :visible="!!approval" :width="560" :title="t(approval==='completed'?'vehicle.pass':'vehicle.reject')" :aria-label="approvalLabel" :mask-closable="false" :esc-to-close="!busy" :closable="!busy" @cancel="closeApproval"><a-form :model="{opinion}" layout="vertical"><a-form-item required :validate-status="approvalError?'error':undefined" :help="approvalError?t('vehicleApproval.required',{field:approvalLabel}):undefined"><template #label><AppFieldLabel as="label" for="execution-approval" :text="approvalLabel" /></template><a-textarea v-model="opinion" :textarea-attrs="{id:'execution-approval','aria-label':approvalLabel,'aria-required':true,'aria-invalid':approvalError}" :max-length="200" show-word-limit :disabled="busy" :auto-size="{minRows:4,maxRows:8}" @input="approvalError=false" /></a-form-item></a-form><template #footer><a-space><a-button class="app-btn-neutral" :disabled="busy" @click="closeApproval">{{ t('templates.cancel') }}</a-button><a-button type="primary" :loading="busy" @click="confirmApproval">{{ t('designSystem.confirm') }}</a-button></a-space></template></a-modal>
   <ConfirmDialog unsaved :visible="leave" :title="t('vehicle.unsaved')" @update:visible="finishLeave(false)" @confirm="finishLeave(true)" />
 

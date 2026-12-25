@@ -3,7 +3,7 @@ import { executionActions } from '../../../shared/detailActions';
 import { appendReview, currentRejectionReason } from '../../../shared/executionDependencies';
 import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
 import TaskPauseNotice from '../../projects/components/TaskPauseNotice.vue';
-import { childLocked, childDisplayStatus } from '../../projects/data/suspension';
+import { childLocked, childDisplayStatus, isReturnedForRevision } from '../../projects/data/suspension';
 import { collaborationReady, assignmentIsMine } from '../data/collaboration';
 import VehicleTimeline from '../components/VehicleTimeline.vue';
 import VehicleValues from '../components/VehicleValues.vue';
@@ -64,7 +64,7 @@ function filterOptions(key: FieldKey): string[] {
   return [...new Set(records.value.map(row => String((key === 'id' ? row.projectId : row[key]) ?? '')).filter(Boolean))];
 }
 function optionLabel(key: FieldKey, value: string) { return key === 'status' ? t(`taskStatus.${value}`) : key === 'priority' ? projectLabel(value) : value; }
-function cellText(row: Vehicle, key: FieldKey) { if (key === 'status') return t(`taskStatus.${childDisplayStatus(row.projectId || '', row.status)}`); const value = String((key === 'id' ? row.projectId : row[key]) ?? ''); return value ? optionLabel(key, value) : '—'; }
+function cellText(row: Vehicle, key: FieldKey) { if (key === 'status') return isReturnedForRevision(row.projectId || '', row.status, row.returnedFromReview) ? t('taskWithdrawal.reworkStatus') : t(`taskStatus.${childDisplayStatus(row.projectId || '', row.status)}`); const value = String((key === 'id' ? row.projectId : row[key]) ?? ''); return value ? optionLabel(key, value) : '—'; }
 function applyFilters() { applied.value = { ...filterDraft }; page.value = 1; }
 function resetFilters() { for (const key of FIELD_KEYS) delete filterDraft[key]; applied.value = {}; page.value = 1; }
 const hasApplied = computed(() => Object.values(applied.value).some(Boolean));
@@ -82,7 +82,7 @@ function withdraw() {
   try {
     commitVehicleTask({ ...JSON.parse(JSON.stringify(row)), status: 'active', returnedFromReview: true }, 'withdraw');
     if (draft.value?.id === row.id) { draft.value = JSON.parse(JSON.stringify(current.value)); dirty.value = false; }
-    withdrawTarget.value = undefined; Message.success(t('vehicle.withdrawn'));
+    withdrawTarget.value = undefined; Message.success(t('taskWithdrawal.submissionSuccess'));
   } catch { Message.error(t('vehicle.actionFailed')); }
 }
 const taskCenter = useTaskCenterStore();
@@ -141,7 +141,7 @@ function basicText(key: typeof basicFields[number]) {
   if (key === 'mainStatus') return t(`taskStatus.${projects.value.find(parent=>parent.id===draft.value?.projectId)?.status || draft.value.sourceProject?.status || draft.value.status}`);
   if (key === 'template') return draft.value.templateSnapshot?.name || draft.value.template || '—';
   if (key === 'priority') return projectLabel(draft.value.priority);
-  if (key === 'status') return t(`taskStatus.${childDisplayStatus(draft.value.projectId || '', draft.value.status)}`);
+  if (key === 'status') return isReturnedForRevision(draft.value.projectId || '', draft.value.status, draft.value.returnedFromReview) ? t('taskWithdrawal.reworkStatus') : t(`taskStatus.${childDisplayStatus(draft.value.projectId || '', draft.value.status)}`);
   if (key === 'brand' || key === 'series' || key === 'model') return draft.value[key] || '—';
   if (['region', 'country', 'type'].includes(key)) {
     const value = draft.value[key as 'region' | 'country' | 'type'];
@@ -304,8 +304,8 @@ function finishLeave(allow: boolean) {
       <div class="vehicle-list">
         <div class="vehicle-toolbar"><a-button class="app-btn-neutral" @click="requestExport"><template #icon><IconDownload /></template>{{ t('vehicle.export') }}</a-button><div class="toolbar-settings"><!-- 视角切换已按 2026-12-17「身份共存」裁决移除：审批中行执行人→撤回、审批人→审批同显。 --><ColumnSettingsPopover v-model:visible="columnSettingsOpen" :items="settingsItems(columnSettings)" :default-items="settingsItems(defaultColumns)" :title="t('sections.columns.settings')" :list-aria-label="t('sections.columns.settings')" :show-label="t('sections.filters.show')" :restore-label="t('sections.filters.restore')" @change="changeColumns"><a-tooltip :content="t('sections.columns.settings')"><a-button class="app-btn-neutral vehicle-icon-button" :aria-label="t('sections.columns.settings')"><IconSettings /></a-button></a-tooltip></ColumnSettingsPopover></div></div>
         <a-table :columns="columns" :data="rows.slice((page - 1) * pageSize, page * pageSize)" :scroll="{ x: tableWidth }" :pagination="false" :bordered="false" row-key="id" @sorter-change="handleSort">
-          <template #field="{ record, column }"><AppStatusTag v-if="column.dataIndex === 'status'" :role="statusRole(childDisplayStatus(record.projectId || '', record.status), 'vehicle')" :label="t(`taskStatus.${childDisplayStatus(record.projectId || '', record.status)}`)" /><AppStatusTag v-else-if="column.dataIndex === 'priority'" :role="priorityRoles[record.priority as TaskPriority]" :label="projectLabel(record.priority)" /><span v-else class="execution-cell-text" :class="{'is-task-number':column.dataIndex==='id'}" :title="cellText(record, column.dataIndex)">{{ cellText(record, column.dataIndex) }}</span></template>
-          <template #action="{ record }"><a-space><a-link @click="go(record, 'detail')">{{ t('vehicle.detail') }}</a-link><a-link v-for="action in rowActions(record)" :key="action" @click="performAction(record, action)">{{ t(`vehicle.${action}`) }}</a-link><TaskExportDialog v-if="record.status === 'completed'" :source="localWordExportSource(record, 'vehicle')" inline /></a-space></template>
+          <template #field="{ record, column }"><AppStatusTag v-if="column.dataIndex === 'status'" :role="statusRole(childDisplayStatus(record.projectId || '', record.status), 'vehicle')" :label="cellText(record, 'status')" /><AppStatusTag v-else-if="column.dataIndex === 'priority'" :role="priorityRoles[record.priority as TaskPriority]" :label="projectLabel(record.priority)" /><span v-else class="execution-cell-text" :class="{'is-task-number':column.dataIndex==='id'}" :title="cellText(record, column.dataIndex)">{{ cellText(record, column.dataIndex) }}</span></template>
+          <template #action="{ record }"><a-space><a-link @click="go(record, 'detail')">{{ t('vehicle.detail') }}</a-link><a-link v-for="action in rowActions(record)" :key="action" @click="performAction(record, action)">{{ action === 'withdraw' ? t('taskWithdrawal.submissionAction') : t(`vehicle.${action}`) }}</a-link><TaskExportDialog v-if="record.status === 'completed'" :source="localWordExportSource(record, 'vehicle')" inline /></a-space></template>
           <template #empty><a-empty :description="hasApplied ? t('vehicle.noMatch') : t('vehicle.empty')" /></template>
         </a-table><AppPagination v-model:current="page" v-model:page-size="pageSize" :total="rows.length" />
       </div>
@@ -324,7 +324,7 @@ function finishLeave(allow: boolean) {
           </a-space>
           <a-space v-else-if="rowActions(draft).length || draft.status === 'completed' || draft.status === 'withdrawn'">
             <a-button class="app-btn-neutral" :disabled="saving" @click="router.push('/tasks/vehicle')">{{ t('templates.cancel') }}</a-button>
-            <a-button v-if="rowActions(draft).includes('withdraw')" class="app-btn-neutral" :disabled="saving" @click="withdrawTarget=current || draft">{{ t('taskWithdrawal.action') }}</a-button>
+            <a-button v-if="rowActions(draft).includes('withdraw')" class="app-btn-neutral" :disabled="saving" @click="withdrawTarget=current || draft">{{ t('taskWithdrawal.submissionAction') }}</a-button>
             <a-button v-if="canReview" class="app-btn-neutral" :disabled="saving" @click="review('rejected')">{{ t('vehicle.reject') }}</a-button>
             <a-button v-if="canReview" type="primary" :loading="saving" @click="review('completed')">{{ t('vehicle.pass') }}</a-button>
             <a-button v-for="action in rowActions(draft).filter(action=>action==='execute'||action==='edit')" :key="action" type="primary" :disabled="saving" @click="go(draft,action)">{{ t(`sections.${action}`) }}</a-button>
@@ -370,7 +370,7 @@ function finishLeave(allow: boolean) {
   </a-form>
   <template #footer><a-space><a-button class="app-btn-neutral" :disabled="saving" @click="closeApproval">{{ t('templates.cancel') }}</a-button><a-button type="primary" :loading="saving" @click="confirmApproval">{{ t('designSystem.confirm') }}</a-button></a-space></template>
 </a-modal>
-<ConfirmDialog :visible="!!withdrawTarget" :title="t('taskWithdrawal.childConfirm', { name: withdrawTarget?.name || withdrawTarget?.id || '' })" :description="t('taskWithdrawal.childDescription')" @update:visible="withdrawTarget = undefined" @confirm="withdraw" />
+<ConfirmDialog :visible="!!withdrawTarget" :ok-text="t('taskWithdrawal.submissionAction')" :title="t('taskWithdrawal.submissionConfirm', { name: withdrawTarget?.name || withdrawTarget?.id || '' })" :description="t('taskWithdrawal.childDescription')" @update:visible="withdrawTarget = undefined" @confirm="withdraw" />
 <ConfirmDialog :visible="exportOpen" :title="t('sections.exportNotice.title')" :description="[t('vehicle.exportNotice'), t('sections.exportNotice.line2')]" :ok-loading="exporting" :dismissible="!exporting" @update:visible="value => { if (!exporting) exportOpen = value; }" @confirm="confirmExport" />
 <ConfirmDialog unsaved :visible="leaveVisible" :title="t('vehicle.unsaved')" @update:visible="finishLeave(false)" @confirm="finishLeave(true)" />
 </template>

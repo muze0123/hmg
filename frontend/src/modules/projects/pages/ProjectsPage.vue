@@ -36,7 +36,9 @@ function openCopy(record: Project) { copySource.value = record; }
    编辑路由指向不存在的任务时不打开抽屉（避免以「新建」形态误开）。 */
 watch(
   () => [route.fullPath, copySource.value, drawerSource.value] as const,
-  () => { drawerOpen.value = creating.value || !!copySource.value || (!!editingId.value && !!drawerSource.value); },
+  () => {
+    if (editingId.value && drawerSource.value && (['withdrawn', 'voided', 'completed', 'reviewing'].includes(recordStatus(drawerSource.value)) || (recordStatus(drawerSource.value) === 'active' && !drawerSource.value.executionRework))) { drawerOpen.value = false; void router.replace(`/projects/${editingId.value}`); return; }
+    drawerOpen.value = creating.value || !!copySource.value || (!!editingId.value && !!drawerSource.value); },
   { immediate: true },
 );
 watch(drawerOpen, (open) => {
@@ -59,7 +61,7 @@ function executeTask(record: Project, edit = false) {
 /* 状态驱动的操作：详情恒显；待处理显示执行；待提交与已驳回显示编辑（已驳回返工后重新提交）。
    审批中按**身份共存**判定（2026-12-17 用户裁决）：负责人（提交人）可撤回、审批人可审批，
    两者不互斥——当前用户同时具备两种身份时【撤回】【审批】同显。
-   已撤回的下级仅详情（2026-12-21 终版）；主任务自身已撤回仅负责人可【编辑】重提，重提后全部关联分项与子任务进入审批中重新走审批；
+   已撤回的下级仅详情（2026-12-21 终版）；HMG 执行撤回后仅负责人可【编辑】重提；OpenData 整单撤回只读，重提后全部关联分项与子任务进入审批中重新走审批；
    新建及复制入口暂时注释，相关处理及抽屉保留以便恢复。
    分项类型任务按派生状态（recordStatus）派发操作。 */
 function rowActions(record: Project): { key: string; label: string; onClick: () => void }[] {
@@ -74,9 +76,9 @@ function rowActions(record: Project): { key: string; label: string; onClick: () 
   // 已驳回：审批驳回后需返工（2026-12-17 用户裁决：已驳回也属于待处理），编辑复用执行抽屉回显并重新提交。
   if (status === 'rejected') actions.push({ key: 'edit', label: t('projects.edit'), onClick: () => executeTask(record, true) });
   // 主任务已撤回是负责人可编辑重提的唯一例外；其下级仍为只读闩锁。
-  if (status === 'withdrawn' && record.owner === user) actions.push({ key: 'edit', label: t('projects.edit'), onClick: () => executeTask(record, true) });
+  if (record.executionRework && status === 'active' && record.owner === user) actions.push({ key: 'edit', label: t('projects.edit'), onClick: () => executeTask(record, true) });
   if (status === 'reviewing') {
-    if (record.owner === user) actions.push({ key: 'withdraw', label: t('taskWithdrawal.action'), onClick: () => requestWithdrawal(record) });
+    if (record.owner === user) actions.push({ key: 'withdraw', label: t('taskWithdrawal.executionAction'), onClick: () => requestWithdrawal(record) });
     if (record.reviewer === user) actions.push({ key: 'review', label: t('projectApproval.review'), onClick: () => router.push({ path: `/projects/${record.id}`, query: { action: 'review' } }) });
   }
   // 暂停列表复制入口，保留代码供后续恢复。
@@ -100,7 +102,7 @@ function confirmWithdrawal() {
     return;
   }
   withdrawalVisible.value = false;
-  Message.success(t('taskWithdrawal.success'));
+  Message.success(t('taskWithdrawal.executionSuccess'));
 }
 watch(withdrawalVisible, async visible => {
   if (visible) return;
@@ -185,7 +187,7 @@ function onFilterSettingsChanged(next: ColumnSettingsItem[]) {
    默认隐藏：审批人 / 创建人 / 更新人 / 更新时间。 */
 const COLUMN_KEYS = ['id', 'name', 'type', 'brand', 'series', 'model', 'priority', 'status', 'owner', 'approver', 'creator', 'createdAt', 'deadline', 'actualEnd', 'updater', 'updatedAt'] as const;
 type ColumnKey = (typeof COLUMN_KEYS)[number];
-const COLUMN_WIDTHS: Record<ColumnKey | 'actions', number> = { id: 150, name: 300, type: 240, brand: 120, series: 120, model: 120, priority: 120, status: 120, owner: 120, approver: 120, creator: 120, createdAt: 170, deadline: 140, actualEnd: 160, updater: 120, updatedAt: 170, actions: 168 };
+const COLUMN_WIDTHS: Record<ColumnKey | 'actions', number> = { id: 150, name: 300, type: 240, brand: 120, series: 120, model: 120, priority: 120, status: 170, owner: 120, approver: 120, creator: 120, createdAt: 170, deadline: 140, actualEnd: 160, updater: 120, updatedAt: 170, actions: 168 };
 const DEFAULT_VISIBLE_COLUMNS: readonly ColumnKey[] = ['id', 'name', 'type', 'brand', 'series', 'model', 'priority', 'status', 'owner', 'createdAt', 'deadline', 'actualEnd'];
 const defaultColumnSettings: { key: ColumnKey; visible: boolean; disabled: boolean }[] = COLUMN_KEYS.map((key) => ({ key, visible: DEFAULT_VISIBLE_COLUMNS.includes(key), disabled: key === 'id' }));
 const columnSettings = ref(defaultColumnSettings.map((setting) => ({ ...setting })));
@@ -200,7 +202,7 @@ const collator = computed(() => new Intl.Collator(locale.value === 'en-US' ? 'en
 function sortValue(record: Project, key: ColumnKey): string {
   if (key === 'type') return taskTypeText(record);
   if (key === 'priority') return label(record.priority);
-  if (key === 'status') return label(recordStatus(record));
+  if (key === 'status') return record.executionRework && recordStatus(record) === 'active' ? t('taskWithdrawal.reworkStatus') : label(recordStatus(record));
   if (key === 'approver') return String(record.reviewer ?? '');
   return String((record as unknown as Record<string, unknown>)[key] ?? '');
 }
@@ -263,7 +265,7 @@ function matchesRelationship(record: Project, tab: RelationshipTab): boolean {
     // ③ 已驳回：当前用户为负责人，驳回后返工，去【编辑】重新提交；
     // ④ 审批中：当前用户为审批人，去【审批】。
     // 审批中仅负责人（可撤回）、进行中及终态（已完成/已撤回/已作废）不纳入待办。
-    if (status === 'pending' || status === 'submitting' || status === 'rejected') return record.owner === user;
+    if (status === 'pending' || status === 'submitting' || status === 'rejected' || (status === 'active' && record.executionRework)) return record.owner === user;
     if (status === 'reviewing') return record.reviewer === user;
     return false;
   }
@@ -384,7 +386,7 @@ const pagedRows = computed(() => sortedRows.value.slice((page.value - 1) * pageS
         <template #name="{record}"><div class="task-name-cell"><a-tooltip :content="record.name" position="top" :auto-fix-position="true"><span class="task-name-text" tabindex="0">{{ record.name }}</span></a-tooltip><a-tag v-if="overdueDays(record)" color="red" class="overdue-tag">{{ t('projectList.overdue', { days: overdueDays(record) }) }}</a-tag></div></template>
         <template #type="{record}"><span class="task-type-cell">{{ taskTypeText(record) }}</span></template>
         <template #priority="{record}"><AppStatusTag :role="priorityRole(record.priority)" :label="label(record.priority)"/></template>
-        <template #status="{record}"><AppStatusTag :role="statusRole(recordStatus(record), 'projects')" :label="label(recordStatus(record))"/></template>
+        <template #status="{record}"><AppStatusTag :role="statusRole(recordStatus(record), 'projects')" :label="record.executionRework && recordStatus(record) === 'active' ? t('taskWithdrawal.reworkStatus') : label(recordStatus(record))"/></template>
         <template #approver="{record}">{{ record.reviewer || '- -' }}</template>
         <template #actions="{record}"><a-space><a v-for="a in rowActions(record)" :key="a.key" class="row-action" role="button" tabindex="0" @click="a.onClick" @keyup.enter="a.onClick">{{ a.label }}</a></a-space></template>
         <template #empty>{{ t('projects.empty') }}</template>
@@ -393,9 +395,10 @@ const pagedRows = computed(() => sortedRows.value.slice((page.value - 1) * pageS
     <AppPagination v-model:current="page" v-model:page-size="pageSize" :total="sortedRows.length" />
   </section>
 
-<ConfirmDialog v-model:visible="withdrawalVisible" :title="t('taskWithdrawal.confirm', { name: withdrawalRecord?.name || '' })" :description="t('taskWithdrawal.description')" :ok-text="t('taskWithdrawal.action')" @confirm="confirmWithdrawal" />
+<ConfirmDialog v-model:visible="withdrawalVisible" :title="t('taskWithdrawal.executionConfirm', { name: withdrawalRecord?.name || '' })" :description="t('taskWithdrawal.executionDescription')" :ok-text="t('taskWithdrawal.executionAction')" @confirm="confirmWithdrawal" />
 <TaskExecutionDrawer v-if="executionOpen" v-model:visible="executionOpen" :task-id="executingId" :edit="executionEditing" />
-<TaskCreateDrawer
+<TaskExecutionDrawer v-if="editingId && drawerSource && drawerOpen" v-model:visible="drawerOpen" :task-id="editingId" edit />
+<TaskCreateDrawer v-if="!editingId"
   v-model:visible="drawerOpen"
   :copy-source="copySource"
   :edit-source="copySource ? null : drawerSource"

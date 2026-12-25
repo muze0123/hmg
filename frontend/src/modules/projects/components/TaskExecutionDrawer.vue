@@ -21,6 +21,8 @@ const props = defineProps<{ taskId: string; edit?: boolean }>();
 const visible = defineModel<boolean>('visible');
 const emit = defineEmits<{ saved: [] }>();
 const record = computed(() => projects.value.find(item => item.id === props.taskId));
+const canSave = computed(() => !!record.value && (record.value.executionRework && record.value.status === 'active'
+  ? record.value.owner === MOCK_CURRENT_USER.name : ['pending', 'submitting', 'rejected'].includes(record.value.status)));
 // Local task configuration uses the existing module records until an API contract is available.
 const vehicleOptions = [
   { brand: '品牌1', series: [{ name: 'S1', models: ['M1', 'M2'] }, { name: 'S2', models: ['M3'] }] },
@@ -118,7 +120,7 @@ const required = (field: string) => [{ required: true, message: t('taskExecution
 async function save(submit: boolean) {
   if (busy.value || !record.value) return;
   // 已驳回（2026-12-17 用户裁决：已驳回需返工）：允许再次编辑并重新提交，提交后回到进行中。
-  if (!['pending', 'submitting', 'withdrawn', 'rejected'].includes(record.value.status)) { Message.warning(t('taskWithdrawal.changed')); return; }
+  if (!canSave.value) { Message.warning(t('taskWithdrawal.changed')); return; }
   // Vehicle configuration is mandatory, including when reopening older drafts.
   const vehicleTask = form.tasks.find(task => task.code === 'vehicle');
   if (vehicleTask) vehicleTask.enabled = true;
@@ -157,8 +159,8 @@ async function save(submit: boolean) {
     });
     Object.assign(nextProject, { brand: form.brand, series: form.series, model: form.model, subTasks: selected, updater: MOCK_CURRENT_USER.name, updatedAt: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date()) });
     // 已驳回返工与撤回恢复同口径：配置有变更时使受影响的子项审批失效、需重新执行/审核。
-    const resumed = !!record.value.descendantsPaused || record.value.status === 'withdrawn' || record.value.status === 'rejected';
-    const resubmit = submit && record.value.status === 'rejected';
+    const resumed = !!record.value.executionRework || record.value.status === 'rejected';
+    const resubmit = submit && (record.value.status === 'rejected' || !!record.value.executionRework);
     const changedCodes = selected.filter(task => {
       const old = record.value?.subTasks.find(previous => previous.code === task.code);
       return resumed && (record.value?.brand !== form.brand || record.value?.series !== form.series || record.value?.model !== form.model
@@ -169,6 +171,8 @@ async function save(submit: boolean) {
       nextProject.regulationRegion = form.regulationRegion; nextProject.regulationCountry = form.regulationCountry; nextProject.regulations = laws;
       nextProject.status = 'active';
       nextProject.descendantsPaused = false;
+      nextProject.executionRework = false;
+      if (resubmit) nextProject.executionRound = (record.value.executionRound ?? 1) + 1;
       nextProject.subTasks.forEach(task => {
         const previous = record.value?.subTasks.find(old => old.code === task.code);
         const unchanged = record.value?.brand === form.brand && record.value?.series === form.series && record.value?.model === form.model
@@ -188,7 +192,7 @@ async function save(submit: boolean) {
     }
     nextProject.history = [...(nextProject.history || []), {
       id: `${Date.now()}`, action: submit ? (resubmit ? 'resubmit' as const : 'execute' as const) : 'draft' as const,
-      actor: MOCK_CURRENT_USER.name, time: nextProject.updatedAt,
+      actor: MOCK_CURRENT_USER.name, time: nextProject.updatedAt, round: nextProject.executionRound ?? 1,
       taskCodes: submit && !resubmit ? [] : selected.map(task => task.code), taskName: nextProject.name,
       regulations: { region: form.regulationRegion, country: form.regulationCountry, laws: [...laws] },
       vehicle: { brand: form.brand, series: form.series, model: form.model },
@@ -197,7 +201,7 @@ async function save(submit: boolean) {
     if (submit && !resubmit) {
       nextProject.history.push(...selected.map(task => ({
         id: `${Date.now()}-${task.code}`, action: 'create' as const,
-        actor: MOCK_CURRENT_USER.name, time: nextProject.updatedAt, taskCodes: [task.code], taskName: nextProject.name,
+        actor: MOCK_CURRENT_USER.name, time: nextProject.updatedAt, round: nextProject.executionRound ?? 1, taskCodes: [task.code], taskName: nextProject.name,
       })));
     }
     if (submit) {
@@ -235,7 +239,7 @@ async function save(submit: boolean) {
     if (submit) synchronizeMainSections(nextProject);
     // 2026-12-21 口径：主任务已驳回 / 已撤回编辑重提后，全量重新审批——
     // 主任务进入进行中，关联分项与子任务统一更新为审批中，旧审批结论作废、填写内容与历史保留。
-    if (submit && (record.value.status === 'withdrawn' || record.value.status === 'rejected' || record.value.descendantsPaused)) {
+    if (submit && (record.value.executionRework || record.value.status === 'rejected')) {
       const { items } = await import('../../sections/data/items');
       const { technicalTasks } = await import('../../technical/data/technical');
       const { executionRecords } = await import('../../task-execution/data/workspace');
@@ -243,8 +247,13 @@ async function save(submit: boolean) {
       const { startExecutionRound } = await import('../../../shared/executionDependencies');
       for (const task of nextProject.subTasks) { task.status = 'reviewing'; delete task.returnedFromReview; }
       for (const section of items.filter(row => row.project === nextProject.id)) {
-        section.status = 'reviewing';
-        section.executionSubmitted = true;
+        // A directly created vehicle task may predate its section row; retain its executed lifecycle.
+        const linkedVehicle = section.type === 'vehicle' && record.value.subTasks.some(task => task.code === 'vehicle')
+          && vehicleRecords.value.some(task => task.projectId === nextProject.id && !['pending', 'submitting'].includes(task.status));
+        section.executionSubmitted = section.executionSubmitted || linkedVehicle;
+        section.status = section.executionSubmitted ? 'reviewing' : 'pending';
+        const configured = nextProject.subTasks.find(task => task.code === (section.type === 'test' ? 'testing' : section.type));
+        if (configured) configured.status = section.status;
         section.reviewedAt = '';
         section.actual = '';
         for (const entry of section.entries || []) entry.approval = 'pending';
@@ -274,7 +283,7 @@ async function save(submit: boolean) {
 </script>
 <template>
 <a-drawer :visible="visible" :title="t(props.edit ? 'projects.editTitle' : 'executionDetail.execute')" width="min(1200px, 100vw)" :mask-closable="false" :esc-to-close="false" :closable="!busy" unmount-on-close @cancel="requestClose">
-  <a-form ref="formRef" :model="form" layout="vertical" :disabled="busy" class="execution-form">
+  <a-form ref="formRef" :model="form" layout="vertical" :disabled="busy || !canSave" class="execution-form">
     <TaskDetailSection v-if="record" :record="record" block="task" class="execution-panel" />
     <section class="execution-panel"><h2>{{ t('taskExecution.vehicles') }}</h2><div class="vehicle-fields">
       <a-form-item field="brand" :rules="required(t('projects.brand'))"><template #label><AppFieldLabel class="app-field-label" :text="t('projects.brand')" /></template><a-select allow-clear v-model="form.brand" :placeholder="t('taskExecution.select')" @change="changeBrand"><a-option v-for="item in vehicleOptions" :key="item.brand" :value="item.brand">{{ item.brand }}</a-option></a-select></a-form-item>
@@ -300,7 +309,7 @@ async function save(submit: boolean) {
     <section class="execution-panel"><h2>{{ t('executionDetail.subtaskInfo') }}</h2>
       <div class="task-table-scroll"><table class="task-table"><thead><tr><th v-for="title in [t('taskExecution.types'), t('taskExecution.date'), t('projects.executor'), t('projects.reviewer'), t('executionTable.template')]" :key="title" scope="col"><span class="required-mark" aria-hidden="true">*</span> {{ title }}</th></tr></thead><tbody>
         <tr v-for="(task,index) in form.tasks" :key="task.code">
-          <td><a-checkbox v-model="task.enabled" :disabled="task.code === 'vehicle'" @change="formRef?.clearValidate([`tasks.${index}.target`, `tasks.${index}.template`, `tasks.${index}.executor`, `tasks.${index}.reviewer`])">{{ label(task.code) }}</a-checkbox></td>
+          <td><a-checkbox v-model="task.enabled" :class="{ 'mandatory-checkbox': task.code === 'vehicle' }" :disabled="task.code === 'vehicle'" @change="formRef?.clearValidate([`tasks.${index}.target`, `tasks.${index}.template`, `tasks.${index}.executor`, `tasks.${index}.reviewer`])">{{ label(task.code) }}</a-checkbox></td>
           <td><a-form-item :field="`tasks.${index}.target`" hide-label :hide-asterisk="true" :rules="task.enabled ? required(t('taskExecution.date')) : []"><a-date-picker allow-clear v-model="task.target" :aria-label="`${label(task.code)} ${t('taskExecution.date')}`" :aria-required="task.enabled" :disabled="!task.enabled" /></a-form-item></td>
           <td v-for="personField in (['executor', 'reviewer'] as const)" :key="personField"><a-form-item :field="`tasks.${index}.${personField}`" hide-label :hide-asterisk="true" :rules="task.enabled ? required(t(`projects.${personField}`)) : []"><a-select v-model="task[personField]" allow-search allow-clear :aria-label="`${label(task.code)} ${t(`projects.${personField}`)}`" :aria-required="task.enabled" :disabled="!task.enabled" :placeholder="t('taskExecution.select')"><a-option v-for="person in personOptions" :key="person" :value="person">{{ person }}</a-option></a-select></a-form-item></td>
           <td><a-form-item v-if="task.code === 'vehicle'" :field="`tasks.${index}.template`" hide-label :hide-asterisk="true" :rules="task.enabled ? required(t('executionTable.template')) : []"><a-select class="execution-template-select" allow-clear v-model="task.template" :aria-label="`${label(task.code)} ${t('executionTable.template')}`" :aria-required="task.enabled" :disabled="!task.enabled" :placeholder="t('taskExecution.select')"><template #label><span class="execution-template-option"><span class="execution-template-name" :title="vehicleTemplates.find(option => option.id === task.template)?.name">{{ vehicleTemplates.find(option => option.id === task.template)?.name }}</span><span class="execution-template-version">{{ vehicleTemplates.find(option => option.id === task.template)?.version }}</span></span></template><a-option v-for="template in vehicleTemplates" :key="template.id" :value="template.id" :label="`${template.name} · ${template.version}`"><span class="execution-template-option"><span class="execution-template-name" :title="template.name">{{ template.name }}</span><span class="execution-template-version">{{ template.version }}</span></span></a-option></a-select></a-form-item><span v-else>- -</span></td>
@@ -308,7 +317,7 @@ async function save(submit: boolean) {
       </tbody></table></div>
     </section>
   </a-form>
-<template #footer><a-space class="execution-footer"><a-button class="app-btn-neutral" :disabled="busy" @click="requestClose">{{ t('taskExecution.cancel') }}</a-button><a-button class="app-btn-neutral" :loading="busy" @click="save(false)">{{ t('taskExecution.draft') }}</a-button><a-button type="primary" :loading="busy" @click="save(true)">{{ t('taskExecution.submit') }}</a-button></a-space></template>
+<template #footer><a-space class="execution-footer"><a-button class="app-btn-neutral" :disabled="busy" @click="requestClose">{{ t('taskExecution.cancel') }}</a-button><a-button class="app-btn-neutral" :loading="busy" :disabled="!canSave" @click="save(false)">{{ t('taskExecution.draft') }}</a-button><a-button type="primary" :loading="busy" :disabled="!canSave" @click="save(true)">{{ t('taskExecution.submit') }}</a-button></a-space></template>
 </a-drawer>
 <ConfirmDialog :visible="!!scopeChange" :title="t('mainRegulations.changeTitle')" :description="t('mainRegulations.changeDescription')" @update:visible="scopeChange = undefined" @confirm="applyScopeChange" />
 <ConfirmDialog :visible="noLawsVisible" icon="warning" single :title="t('mainRegulations.noLawsTitle')" :description="[t('mainRegulations.noLawsDesc', noLawsScope), t('mainRegulations.noLawsDescAdmin', noLawsScope)]" @update:visible="!$event && (noLawsVisible = false)" @confirm="noLawsVisible = false" />
@@ -350,6 +359,9 @@ h2 { font-size: var(--mt-ds-font-title); line-height: var(--mt-ds-line-title); f
 .task-table th:first-child { width: 120px; }
 .task-table th:nth-child(2) { width: 180px; }
 .task-table td:first-child :deep(.arco-checkbox) { min-height: var(--mt-ds-control-height); align-items: center; }
+/* 必选分项（车型配置）的禁用仅用于防止取消勾选，属已选中项：文本用正文色 Text-1，
+   与其余分项一致；Arco 禁用态标签为灰字，须同时覆盖 -webkit-text-fill-color（2026-12-24 用户纠偏）。 */
+.task-table :deep(.arco-checkbox-disabled.mandatory-checkbox .arco-checkbox-label) { color: var(--color-text-1); -webkit-text-fill-color: var(--color-text-1); }
 .task-table td>span { display: inline-flex; align-items: center; min-height: var(--mt-ds-control-height); }
 .task-table :deep(.arco-form-item) { width: 100%; }
 .execution-template-option { display: flex; align-items: center; justify-content: space-between; gap: var(--mt-ds-space-3); width: 100%; min-width: 0; }

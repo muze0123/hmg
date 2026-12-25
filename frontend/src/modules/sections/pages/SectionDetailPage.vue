@@ -53,7 +53,7 @@ function confirmWithdrawal() {
   try {
     if (!withdrawSection(item.value.id)) { Message.warning(t('taskWithdrawal.changed')); return; }
     withdrawalVisible.value = false;
-    Message.success(t('taskWithdrawal.success'));
+    Message.success(t('taskWithdrawal.submissionSuccess'));
   } catch (error) { Message.error(error instanceof Error?error.message:t('vehicle.actionFailed')); } finally { busy.value = false; }
 }
 const executionOpen = ref(route.query.action === 'execute' && pending.value);
@@ -102,14 +102,14 @@ async function confirmApproval() {
       <template v-if="availableActions.length || (item && childDisplayStatus(item.project, item.status) === 'withdrawn')" #actions>
         <a-space>
           <a-button class="app-btn-neutral" :disabled="busy" @click="router.push('/sections')">{{ t('sections.cancel') }}</a-button>
-          <a-button v-if="availableActions.includes('withdraw')" class="app-btn-neutral" :disabled="busy" @click="withdrawalVisible = true">{{ t('taskWithdrawal.action') }}</a-button>
+          <a-button v-if="availableActions.includes('withdraw')" class="app-btn-neutral" :disabled="busy" @click="withdrawalVisible = true">{{ t('taskWithdrawal.submissionAction') }}</a-button>
           <a-button v-if="reviewing" class="app-btn-neutral" :disabled="busy" @click="openApproval('rejected')">{{ t('sections.reject') }}</a-button>
           <a-button v-if="reviewing" type="primary" :loading="busy" @click="openApproval('completed')">{{ t('sections.pass') }}</a-button>
           <a-button v-if="pending" type="primary" :disabled="busy" @click="openExecution">{{ t(availableActions.includes('edit') ? 'projects.edit' : 'projects.execute') }}</a-button>
         </a-space>
       </template>
     </AppDetailHeader>
-    <ConfirmDialog v-model:visible="withdrawalVisible" :title="t('taskWithdrawal.childConfirm', { name: item?.name || '' })" :description="t('taskWithdrawal.childDescription')" :ok-loading="busy" @confirm="confirmWithdrawal" />
+    <ConfirmDialog v-model:visible="withdrawalVisible" :ok-text="t('taskWithdrawal.submissionAction')" :title="t('taskWithdrawal.submissionConfirm', { name: item?.name || '' })" :description="t('taskWithdrawal.childDescription')" :ok-loading="busy" @confirm="confirmWithdrawal" />
     <template v-if="item && parent"><TaskPauseNotice :project="item.project" :status="item.status" />
       <RejectionNotice :status="childDisplayStatus(item.project, item.status) === 'rejected' ? item.status : undefined" :reason="rejectionReason" />
       <TaskDetailSection :record="parent" block="task" />

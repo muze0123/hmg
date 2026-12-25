@@ -90,7 +90,7 @@ public class TaskService {
   platformReady();
   var row = versioned(id, input.version(), actor); var tree = tree(row); var node = editable(tree, nodeId, actor);
   tree.requireAvailable(node);
-  require(node.state == State.PENDING || node.level == Level.MAIN && node.state == State.WITHDRAWN, "Configuration is immutable once execution starts");
+  require(node.state == State.PENDING || node.level == Level.MAIN && node.state == State.ACTIVE && node.reworkRequired, "Configuration is immutable once execution starts");
   require(node.level != Level.SUBTASK, "Subtasks do not have children");
   boolean sameVehicle = input.vehicleId() == null || java.util.Objects.equals(input.vehicleId(), tree.vehicleId);
   if (node.level == Level.MAIN) {
@@ -129,7 +129,7 @@ public class TaskService {
    children.add(retained != null ? retained : child);
   }
   node.children = children; node.state = State.ACTIVE;
-  if (node.level == Level.MAIN) tree.descendantsPaused = false;
+  if (node.level == Level.MAIN) tree.confirmExecutionRework(actor.user());
   tree.record(node, "CONFIGURE", actor.user(), ""); return save(row, tree);
  }
  @Transactional

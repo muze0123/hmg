@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { sectionActions } from '../data/actions';
 import { sectionRegulations } from '../data/regulations';
-import { childDisplayStatus, childLocked } from '../../projects/data/suspension';
+import { childDisplayStatus, childLocked, isReturnedForRevision } from '../../projects/data/suspension';
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
@@ -229,7 +229,7 @@ watch(resultRows, () => { page.value = 1; });
 
 function cellText(row: Item, key: string): string {
   if (key === 'law') return sectionRegulations(row).join('、') || '—';
-  if (key === 'status' && childLocked(row.project, row.status)) return t('taskStatus.withdrawn');
+  if (key === 'status') return isReturnedForRevision(row.project, row.status, row.returnedFromReview) ? t('taskWithdrawal.reworkStatus') : t(`taskStatus.${childDisplayStatus(row.project, row.status)}`);
   if (key === 'executor' || key === 'reviewer') return sectionPeople(row)[key] || '—';
   const value = String(row[key as keyof Item] ?? '');
   if (ENUM_KEYS.includes(key as FieldKey)) return String(t(`sections.${value}`));
@@ -413,7 +413,7 @@ async function confirmExport() {
       <AppPagination v-model:current="page" v-model:page-size="pageSize" :total="resultRows.length" />
     </section>
 
-    <ConfirmDialog :visible="!!withdrawId" :title="t('taskWithdrawal.childConfirm', { name: items.find(row => row.id === withdrawId)?.name || withdrawId })" :description="t('taskWithdrawal.childDescription')" @update:visible="!$event && (withdrawId = '')" @confirm="confirmSectionWithdrawal" />
+    <ConfirmDialog :visible="!!withdrawId" :ok-text="t('taskWithdrawal.submissionAction')" :title="t('taskWithdrawal.submissionConfirm', { name: items.find(row => row.id === withdrawId)?.name || withdrawId })" :description="t('taskWithdrawal.childDescription')" @update:visible="!$event && (withdrawId = '')" @confirm="confirmSectionWithdrawal" />
     <SectionExecutionDrawer v-if="executionOpen && executionRecord" :key="executionId" v-model:visible="executionOpen" :item="executionRecord" />
     <ConfirmDialog
       :visible="exportOpen"

@@ -2219,3 +2219,23 @@ Recorded here so they are corrected upstream rather than silently absorbed. In e
 - **文案键.** 新增 `templates.editTemplate`（zh「编辑模版」/ en「Edit template」），唯一用途为编辑页面包屑 `current-label`；行内/详情操作按钮仍用 `templates.edit`（「编辑」），不混用。`templateExport.edit`（文档导出模版，已是「编辑模版」）不变。
 - **渲染点（两处）.** ① `TemplatesPage.vue` 编辑器头部：editing 且非复制且 `records.some(r => r.id === selected.id)`（既有记录）→ `editTemplate`；复制态仍 `templateEditor.copyTitle`；新增仍 `templates.new`。② `ConnectedTemplatesPage.vue`（联通版）编辑头部：`draft` 存在 → `editTemplate`，否则 `templates.view`。
 - **验证.** `pnpm verify` 30/30（含 i18n 对账）、`pnpm build` ✓、`pnpm design:audit` 0/0/0；无头 Chromium DOM：车型配置 tab 行【编辑】→「车型配置 / 编辑模版」+【取消】【保存草稿】【提交】；en「Vehicle configuration / Edit template」；新增入口回归「车型配置 / 新增模版」；0 pageerror。
+
+## 任务执行抽屉必选分项文本色 — 2026-12-24 用户纠偏 [Project]
+
+- **问题.** 任务执行抽屉（`TaskExecutionDrawer.vue`）「分项信息」区块中，「车型配置」复选框因 `disabled`（必选、禁止取消勾选）落入 Arco 禁用态灰字 `--color-text-4`（实测 `rgb(201, 205, 212)`），而同表其余四项为正文色 `rgb(29, 33, 41)`，视觉上不一致。
+- **修复.** 给必选分项的 `a-checkbox` 加语义类 `.mandatory-checkbox`， scoped 规则 `.task-table :deep(.arco-checkbox-disabled.mandatory-checkbox .arco-checkbox-label)` 覆写 `color` 与 `-webkit-text-fill-color` 为 `var(--color-text-1)`。口径理由：该禁用仅阻止取消勾选，车型配置属**已选中必选项**，与全局「禁用组件内有值文本用 Text-1，仅占位语用灰字」一致；不等于不可读的禁用项（列设置等其它禁用 checkbox 不受影响）。
+- **验证.** 无头 `getComputedStyle` 断言：分项信息五行文本均为 `rgb(29, 33, 41)`，`color` 与 `-webkit-text-fill-color` 一致，0 console / pageerror；`pnpm verify` 30/30、`pnpm build` ✓、`pnpm design:audit` 0/0/0。
+
+## 技术资料执行页零部件列恒显（恢复最初口径）— 2026-12-25 [Project]
+
+- **需求.** 技术资料子任务执行页「配置信息」表格恢复最初版本行为：零部件列（`col-part`，位于配置项列右侧）**恒显示**，不依赖模版是否含「零部件证书=是」的配置项。
+- **分级契约.** 整列显隐与行内下拉分两级：`VehicleValues` 的 `showPartColumn = showParts && (alwaysShowParts || entries.some(partsCertificate==='yes'))` 保持为唯一实现；技术资料走 `always-show-parts`（恒显整列），行内仅 `partsCertificate==='yes'` 的配置项渲染零部件下拉（可搜索、可清除，选项为零部件库「件号 · 名称」，校验「请选择有效的零部件」），其余行显示「—」。测试记录 / 证书维持条件显隐（`show-parts` 无 `always`），报告恒不显示。
+- **实现落点.** `UnifiedExecutionPage.vue`：`:always-show-parts="module==='technical'"`；`templates.ts` 技术资料种子「产品版本」行 `partsCertificate: 'yes'`（演示数据）。历史考古：`0c1af84`（2026-11-20）零部件为无条件固定列；`066cc50` 引入 `showParts` 条件列；`3b7f4cf` 细化为按 `partsCertificate` 条件显隐——本次仅技术资料恢复恒显。
+- **验证.** `pnpm verify` 30/30、`pnpm build` ✓、`pnpm design:audit` 0/0/0；无头 Chromium DOM（清 localStorage 旧快照后）：技术资料执行页表头 `["编号","配置项","零部件","参数值 1"]`，「产品版本」行渲染可用下拉（7 个选项：PN-DCU-A01 · 域控制器总成 等），其余 3 行显示「—」；测试记录 / 报告页回归无零部件列；0 pageerror。
+
+## 三类撤回命名与「进行中 · 待修改」辅助标识统一 — 2026-12-25 建议方案 [Project]
+
+- **裁决.** HMG 主任务撤回执行 → 【撤回执行】/「进行中 · 待修改」；OpenData 撤回整个主任务 → 【撤回任务】/「已撤回」且 HMG 只读；分项、子任务自身撤回 → 【撤回提交】/「进行中 · 待修改」。「待修改」为辅助标识，不新增第九种主状态，状态筛选仍归入「进行中」。
+- **覆盖旧裁决.** 本节覆盖 2026-12-16「所有撤回弹窗统一标题『确认撤回任务「{任务名}」？』」的旧裁决（仅适用于任务层：主任务 / 分项 / 子任务），模版管理与证书管理不在覆盖范围内。任务层分项 / 子任务撤回弹窗标题统一为「确认撤回提交「{任务名称}」？」、确认按钮「撤回提交」、成功提示「已撤回提交，任务状态更新为进行中 · 待修改」；主任务撤回执行弹窗仍为「确认撤回「{name}」的执行提交？」/「撤回执行」。
+- **实现落点.** `i18n.ts`：`taskWithdrawal.submissionAction / submissionConfirm / submissionSuccess`、`childDescription / childSuccess` 更新，`sections.withdraw` 改为「撤回提交」（分项列表 / 五类执行列表 / 工作台行操作共用）；`suspension.ts` 新增 `isReturnedForRevision(projectId, status, returnedFromReview)`，仅当自身撤回返工且展示状态为进行中、未被上级闩锁时为真；各列表状态列、详情页状态字段、`SubtaskInformation`、`TaskDetailSection`、联通版任务节点统一展示「进行中 · 待修改」（role 仍按「进行中」），筛选与排序仍按 `childDisplayStatus` 归入进行中。同步修正 `SectionsPage` 状态文案此前在 HMG 执行撤回闩锁下误显示「已撤回」的问题（现按 `childDisplayStatus` 保留原业务状态）。
+- **PRD 写实.** HMG PRD V1.4.3：3.3.2 顶部操作区、3.3.6 撤回对照表、3.4.1 分项状态筛选口径、3.4.3 / 3.4.4 / 3.5 各层行操作与弹窗文案、修订记录。

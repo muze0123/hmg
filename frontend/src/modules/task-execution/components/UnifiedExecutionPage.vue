@@ -17,9 +17,9 @@ import VehicleValues from '../../vehicle/components/VehicleValues.vue';
 import VehicleTimeline from '../../vehicle/components/VehicleTimeline.vue';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import { MOCK_CURRENT_USER, projects } from '../../projects/data/projects';
-import { childDisplayStatus, childLocked, mainTaskClosed } from '../../projects/data/suspension';
+import { childDisplayStatus, childLocked, isReturnedForRevision, mainTaskClosed } from '../../projects/data/suspension';
 import { dependencySources, pendingDependencies, REFERENCE_FIELDS } from '../../../shared/executionDependencies';
-import { children, ensureSections, fieldsFor, isReferenceField, legalSubmitReady, legalSubmitBlockedReason, legalAction, legalEntries, locks, mappedValue, refreshProjections, saveSectionValues, sectionCanFill, sectionDraft, sectionRows, type Module } from '../data/sectionExecution';
+import { children, ensureSections, fieldsFor, isReferenceField, legalSubmitReady, legalSubmitBlockedReason, legalAction, legalEntries, locks, mappedValue, refreshProjections, saveSectionValues, sectionHasEditableFields, sectionCanFill, sectionDraft, sectionRows, type Module } from '../data/sectionExecution';
 import { localWordExportSource } from '../utils/localWordExport';
 import type { Vehicle } from '../../vehicle/data/vehicle';
 const props = defineProps<{module:Module}>();
@@ -36,6 +36,8 @@ let revisions:Record<string,number>={};
 const filling=computed(()=>isSection.value && ['execute','edit'].includes(String(route.params.mode)));
 const ready=computed(()=>isSection.value && sectionCanFill(props.module,id.value));
 const lockedIds=computed(()=>isSection.value?fieldsFor(props.module,id.value).filter(field=>locks(props.module,field).length || isReferenceField(props.module,field)).map(field=>field.entry.id || ''):[]);
+const disabledReasons=computed(()=>Object.fromEntries(isSection.value?fieldsFor(props.module,id.value).filter(field=>locks(props.module,field).length).map(field=>[field.entry.id || '',t('editingHints.lawsLocked',{laws:[...new Set(locks(props.module,field).map(source=>source.law))].join('、')})]):[]));
+const readonlyReason=computed(()=>!filling.value?'':unavailable.value?t('editingHints.parentBlocked'):!participant.value?t('editingHints.noPermission'):!ready.value?t('mergedExecution.blocked'):'');
 const referenceIds=computed(()=>isSection.value?fieldsFor(props.module,id.value).filter(field=>isReferenceField(props.module,field)).map(field=>field.entry.id || ''):(current.value?.templateSnapshot?.entries || []).filter(field=>(['vehicle','technical','testing','report'] as const).some(kind=>!!field[kind])).map(field=>field.id));
 const participant=computed(()=>!!record.value && (record.value.owner===MOCK_CURRENT_USER.name || record.value.assignments?.some(group=>[MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(group.owner))));
 const unavailable=computed(()=>!record.value || childLocked(record.value.project,record.value.status) || !!mainTaskClosed(record.value.project) || record.value.status==='voided');
@@ -43,7 +45,7 @@ const review=computed(()=>!isSection.value && !unavailable.value && current.valu
 const sourceChanged=computed(()=>!!current.value && current.value.status==='reviewing' && fieldsFor(props.module,current.value.sectionItemId || '').some(field=>{const source=field.sources.find(source=>source.child===id.value);if(!source||!mappedValue(props.module,field,true).referenceTaskId)return false;return JSON.stringify(mappedValue(props.module,field,true).values)!==JSON.stringify(legalEntries(props.module,current.value!).find(entry=>entry.id===source.field)?.values);}));
 const submit=computed(()=>!isSection.value && participant.value && !unavailable.value && !!current.value && ['pending','submitting','active','rejected','withdrawn'].includes(current.value.status));
 const withdraw=computed(()=>!isSection.value && participant.value && !unavailable.value && current.value?.status==='reviewing');
-const canExecute=computed(()=>isSection.value && !filling.value && !unavailable.value && record.value?.status!=='completed' && participant.value);
+const canExecute=computed(()=>isSection.value && sectionHasEditableFields(props.module,id.value) && !filling.value && !unavailable.value && record.value?.status!=='completed' && participant.value);
 const canExport=computed(()=>!isSection.value && current.value?.status==='completed' && !unavailable.value);
 const hasActions=computed(()=>filling.value || canExecute.value || submit.value || withdraw.value || review.value || canExport.value);
 const title=computed(()=>t(filling.value?'sections.execute':review.value?'sections.review':'sections.view'));
@@ -64,7 +66,7 @@ function informationValue(key:InformationKey){
   if(key==='id')return row.project;
   if(key==='mainStatus')return t(`taskStatus.${projects.value.find(parent=>parent.id===row.project)?.status || row.sourceProject?.status || row.status}`);
   if(key==='priority')return t(`projects.${row.priority}`);
-  if(key==='status')return t(`taskStatus.${childDisplayStatus(row.project,row.status)}`);
+  if(key==='status')return isReturnedForRevision(row.project,row.status,row.returnedFromReview) ? t('taskWithdrawal.reworkStatus') : t(`taskStatus.${childDisplayStatus(row.project,row.status)}`);
   if(key==='progress')return summary.value?.progress || '—';
   if(key==='template')return isSection.value?children(props.module).filter(child=>child.sectionItemId===id.value).map(child=>child.templateSnapshot?.name || child.template).join('；'):row.templateSnapshot?.name || row.template || '—';
   if(key==='version')return isSection.value?[...new Set(children(props.module).filter(child=>child.sectionItemId===id.value).map(child=>child.version))].join('；'):row.version || '—';
@@ -139,10 +141,10 @@ function finishLeave(allow:boolean){leave.value=false;leaveResolve?.(allow);leav
       <AppDetailHeader :ancestor-to="`${base}?dimension=${isSection?'section':'legal'}`" :ancestor-label="t(`executionList.modules.${module}`)" :current-label="title">
         <template v-if="hasActions" #actions><a-space>
           <a-button class="app-btn-neutral" :disabled="busy" @click="router.push({path:base,query:{dimension:isSection?'section':'legal'}})">{{ t('templates.cancel') }}</a-button>
-          <a-button v-if="filling" type="primary" :disabled="!ready || !participant || valuesRef?.imageBusy" :loading="busy" @click="save">{{ t('mergedExecution.save') }}</a-button>
+          <a-button v-if="filling" type="primary" :title="readonlyReason || undefined" :disabled="!ready || !participant || valuesRef?.imageBusy" :loading="busy" @click="save">{{ t('mergedExecution.save') }}</a-button>
           <a-button v-if="canExecute" type="primary" @click="router.push({path:`${base}/${id}/execute`,query:{scope:'section'}})">{{ t('sections.execute') }}</a-button>
           <a-button v-if="submit" type="primary" :disabled="!legalSubmitReady(module,id)" :title="!legalSubmitReady(module,id)?t(legalSubmitBlockedReason(module,id)):undefined" @click="request('submit')">{{ t('vehicle.submit') }}</a-button>
-          <a-button v-if="withdraw" class="app-btn-neutral" @click="request('withdraw')">{{ t('taskWithdrawal.action') }}</a-button>
+          <a-button v-if="withdraw" class="app-btn-neutral" @click="request('withdraw')">{{ t('taskWithdrawal.submissionAction') }}</a-button>
           <a-button v-if="review" class="app-btn-neutral" @click="request('reject')">{{ t('vehicle.reject') }}</a-button>
           <a-button v-if="review" type="primary" @click="request('approve')">{{ t('vehicle.pass') }}</a-button>
           <TaskExportDialog v-if="canExport && current" :source="exportSource(current)" />
@@ -164,14 +166,14 @@ function finishLeave(allow:boolean){leave.value=false;leaveResolve?.(allow);leav
         </a-table>
       </TaskInformationSection>
       <template v-if="!isSection"><TaskReferenceSection v-for="reference in references" :key="reference.key" :title="t(`templateEditor.${reference.field}`)" :template="reference.template" :sources="reference.tasks" /></template>
-      <section class="configuration-panel" :aria-label="t('executionWorkspace.configuration')"><h2>{{ t('executionWorkspace.configuration') }}</h2><VehicleValues ref="valuesRef" :instructions="t('mergedExecution.instructions')" :reference-disabled-hint="isSection ? t('mergedExecution.referenceDisabled') : undefined" :reference-entry-ids="referenceIds" v-model="draft" :readonly="!filling || !ready || !participant" :manager="false" :parameter-groups-editable="isSection && filling && participant && !fieldsFor(module,id).some(field=>locks(module,field).length)" :display-status="record.status" :actor="MOCK_CURRENT_USER.name" :actor-id="MOCK_CURRENT_USER.accountId" :locked-entry-ids="lockedIds" :part-locked-entry-ids="isSection?fieldsFor(module,id).filter(field=>locks(module,field).length).map(field=>field.entry.id || ''):[]" :show-parts="module==='technical'||module==='certificates'" @change="dirty=true" /></section>
+      <section class="configuration-panel" :aria-label="t('executionWorkspace.configuration')"><h2>{{ t('executionWorkspace.configuration') }}</h2><VehicleValues ref="valuesRef" :instructions="t('mergedExecution.instructions')" :reference-disabled-hint="isSection ? t('mergedExecution.referenceDisabled') : undefined" :reference-entry-ids="referenceIds" v-model="draft" :readonly="!filling || !ready || !participant" :manager="false" :explain-disabled="filling" :disabled-reasons="disabledReasons" :readonly-reason="readonlyReason" :parameter-groups-editable="isSection && filling && participant && !fieldsFor(module,id).some(field=>locks(module,field).length)" :display-status="record.status" :actor="MOCK_CURRENT_USER.name" :actor-id="MOCK_CURRENT_USER.accountId" :locked-entry-ids="lockedIds" :part-locked-entry-ids="isSection?fieldsFor(module,id).filter(field=>locks(module,field).length).map(field=>field.entry.id || ''):[]" :show-parts="module==='technical'||module==='certificates'" :always-show-parts="module==='technical'" @change="dirty=true" /></section>
       <VehicleTimeline v-if="!filling" :record="draft" :module-code="module==='reports'?'report':module==='certificates'?'certificate':module" />
     </template>
     <a-empty v-else />
     <a-modal :visible="decision==='approve'||decision==='reject'" :width="560" :title="t(decision==='reject'?'vehicle.reject':'vehicle.pass')" :mask-closable="false" :ok-loading="busy" @cancel="decision=undefined" @ok="confirm">
       <a-form :model="{opinion}" layout="vertical"><a-form-item required><template #label><AppFieldLabel :text="t(decision==='reject'?'vehicleApproval.reason':'vehicleApproval.opinion')" /></template><a-textarea v-model="opinion" :max-length="200" show-word-limit :aria-label="t(decision==='reject'?'vehicleApproval.reason':'vehicleApproval.opinion')" /></a-form-item></a-form>
     </a-modal>
-    <ConfirmDialog :visible="decision==='submit'||decision==='withdraw'" :title="t(decision==='submit'?'vehicle.submit':'taskWithdrawal.action')" :description="t(decision==='submit'?'mergedExecution.submitConfirm':'mergedExecution.withdrawConfirm')" :ok-loading="busy" @confirm="confirm" @update:visible="!$event && (decision=undefined)" />
+    <ConfirmDialog :visible="decision==='submit'||decision==='withdraw'" :title="t(decision==='submit'?'vehicle.submit':'taskWithdrawal.submissionAction')" :description="t(decision==='submit'?'mergedExecution.submitConfirm':'taskWithdrawal.childDescription')" :ok-text="t(decision==='submit'?'vehicle.submit':'taskWithdrawal.submissionAction')" :ok-loading="busy" @confirm="confirm" @update:visible="!$event && (decision=undefined)" />
     <ConfirmDialog :visible="leave" :title="t('mergedExecution.leaveTitle')" :description="t('mergedExecution.leaveDescription')" @confirm="finishLeave(true)" @update:visible="!$event&&finishLeave(false)" />
   </main>
 </template>

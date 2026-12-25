@@ -294,7 +294,7 @@ export const templateRecords = ref<TemplateRecord[]>(types.flatMap((type, index)
         { id: `technical-${n}-mass`, number: '01', name: '整备质量（kg）', format: 'number', note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
         { id: `technical-${n}-dimensions`, number: '02', name: '外廓尺寸', format: 'table', note: '', tag: 'TAG-PROJECT', partsCertificate: 'no', columns: ['尺寸项目', '数值（mm）'] },
         { id: `technical-${n}-description`, number: '03', name: '技术说明', format: 'rich', note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
-        { id: `technical-${n}-version`, number: '04', name: '产品版本', format: 'text', note: '', tag: 'TAG-SALES', partsCertificate: 'no' },
+        { id: `technical-${n}-version`, number: '04', name: '产品版本', format: 'text', note: '', tag: 'TAG-SALES', partsCertificate: 'yes' },
       ] : type === 'testing' ? [
         { id: `testing-${n}-project`, number: '01', name: '试验项目', format: 'text', technical: technicalRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },
         { id: `testing-${n}-method`, number: '02', name: '试验方法', format: 'rich', technical: technicalRef, note: '', tag: 'TAG-PROJECT', partsCertificate: 'no' },

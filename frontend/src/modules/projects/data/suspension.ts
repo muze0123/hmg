@@ -1,10 +1,10 @@
 import { projects } from './projects';
 import { effectiveChildStatus, isWithdrawnLocked } from '../../../shared/taskSuspension';
 
-/** 主任务撤回是下级唯一的只读来源；descendantsPaused 仅兼容历史数据。 */
+/** OpenData 整单撤回覆盖下级显示；HMG 执行返工仅冻结办理，不覆盖原状态。 */
 export function mainTaskWithdrawn(projectId: string): boolean {
   const task = projects.value.find(task => task.id === projectId);
-  return !!task && (task.status === 'withdrawn' || !!task.descendantsPaused);
+  return !!task && (task.status === 'withdrawn' || (!!task.descendantsPaused && !task.executionRework));
 }
 
 /** 主任务终局（已驳回 / 已作废）是下级除撤回外的另一种「被上级关闭」状态：
@@ -13,7 +13,7 @@ export function mainTaskWithdrawn(projectId: string): boolean {
 export function mainTaskClosed(projectId: string): string | null {
   const task = projects.value.find(task => task.id === projectId);
   if (!task) return null;
-  if (task.status === 'withdrawn' || task.descendantsPaused) return 'withdrawn';
+  if (task.status === 'withdrawn' || (task.descendantsPaused && !task.executionRework)) return 'withdrawn';
   if (task.status === 'rejected' || task.status === 'voided') return task.status;
   return null;
 }
@@ -22,6 +22,8 @@ export function mainTaskClosed(projectId: string): string | null {
  *  上级驳回关闭下级流转（2026-12-21 用户裁决）：主任务已驳回时下级不可执行/编辑/审批/撤回，
  *  待负责人在主任务层【编辑】重提后恢复（重提后下级统一进入新一轮审批，见 PRD 3.3.6）。 */
 export function childLocked(projectId: string, status: string): boolean {
+  const parent = projects.value.find(task => task.id === projectId);
+  if (parent?.executionRework) return true;
   if (isWithdrawnLocked(status, mainTaskWithdrawn(projectId))) return true;
   return mainTaskClosed(projectId) === 'rejected';
 }
@@ -31,6 +33,13 @@ export function childDisplayStatus(projectId: string, status: string): string {
   const closed = mainTaskClosed(projectId);
   if (closed && closed !== 'withdrawn') return closed;
   return effectiveChildStatus(status, mainTaskWithdrawn(projectId));
+}
+
+/** 分项 / 子任务「撤回提交」返工态的辅助展示标识判定（2026-12-25 建议方案）：
+ *  自身撤回后 returnedFromReview=true、展示状态仍为进行中且未被上级闩锁时显示「进行中 · 待修改」；
+ *  仅影响展示文案与排序，不新增状态，状态筛选仍按 childDisplayStatus 归入「进行中」。 */
+export function isReturnedForRevision(projectId: string, status: string, returnedFromReview?: boolean): boolean {
+  return !!returnedFromReview && !childLocked(projectId, status) && childDisplayStatus(projectId, status) === 'active';
 }
 
 export function requireTaskAvailable(projectId: string, status: string) {
