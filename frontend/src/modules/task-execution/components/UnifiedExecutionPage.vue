@@ -19,7 +19,7 @@ import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import { MOCK_CURRENT_USER, projects } from '../../projects/data/projects';
 import { childDisplayStatus, childLocked, isReturnedForRevision, mainTaskClosed } from '../../projects/data/suspension';
 import { dependencySources, pendingDependencies, REFERENCE_FIELDS } from '../../../shared/executionDependencies';
-import { children, ensureSections, fieldsFor, isReferenceField, legalSubmitReady, legalSubmitBlockedReason, legalAction, legalEntries, locks, mappedValue, refreshProjections, saveSectionValues, sectionHasEditableFields, sectionCanFill, sectionDraft, sectionRows, type Module } from '../data/sectionExecution';
+import { children, ensureSections, fieldsFor, isReferenceField, legalSubmitReady, legalSubmitBlockedReason, legalAction, legalEntries, locks, mappedValue, refreshProjections, saveSectionValues, sectionHasEditableFields, sectionCanFill, sectionDraft, sectionRows, sectionBlockedReason, type Module } from '../data/sectionExecution';
 import { localWordExportSource } from '../utils/localWordExport';
 import type { Vehicle } from '../../vehicle/data/vehicle';
 const props = defineProps<{module:Module}>();
@@ -45,7 +45,19 @@ const review=computed(()=>!isSection.value && !unavailable.value && current.valu
 const sourceChanged=computed(()=>!!current.value && current.value.status==='reviewing' && fieldsFor(props.module,current.value.sectionItemId || '').some(field=>{const source=field.sources.find(source=>source.child===id.value);if(!source||!mappedValue(props.module,field,true).referenceTaskId)return false;return JSON.stringify(mappedValue(props.module,field,true).values)!==JSON.stringify(legalEntries(props.module,current.value!).find(entry=>entry.id===source.field)?.values);}));
 const submit=computed(()=>!isSection.value && participant.value && !unavailable.value && !!current.value && ['pending','submitting','active','rejected','withdrawn'].includes(current.value.status));
 const withdraw=computed(()=>!isSection.value && participant.value && !unavailable.value && current.value?.status==='reviewing');
-const canExecute=computed(()=>isSection.value && sectionHasEditableFields(props.module,id.value) && !filling.value && !unavailable.value && record.value?.status!=='completed' && participant.value);
+const canExecute=computed(()=>isSection.value && !filling.value && !unavailable.value && record.value?.status!=='completed' && record.value?.status!=='withdrawn' && participant.value);
+/** 分项【执行】入口恒显示（2026-12-25 用户裁决）：不可填写时按钮禁用并给气泡原因；上游未通过同样有警示条。 */
+const executeBlocked=computed(()=>isSection.value && !filling.value ? sectionBlockedReason(props.module,id.value) : undefined);
+const executeDisabled=computed(()=>!!executeBlocked.value);
+const sectionBlockedTitle=computed(()=>{
+  const reason=executeBlocked.value;
+  if(!reason)return '';
+  if(reason.kind==='upstream' && reason.sources?.length)return t('mergedExecution.sectionBlockedUpstream',{sources:reason.sources.map(source=>source==='vehicle'?t('sections.vehicle'):t(`executionList.modules.${source}`)).join('、')});
+  if(reason.kind==='identity')return t('mergedExecution.sectionBlockedIdentity');
+  if(reason.kind==='paused')return t('mergedExecution.sectionBlockedPaused');
+  if(reason.kind==='closed')return t('mergedExecution.sectionBlockedClosed');
+  return t('mergedExecution.sectionBlocked',{reason:t('mergedExecution.blocked')});
+});
 const canExport=computed(()=>!isSection.value && current.value?.status==='completed' && !unavailable.value);
 const hasActions=computed(()=>filling.value || canExecute.value || submit.value || withdraw.value || review.value || canExport.value);
 const title=computed(()=>t(filling.value?'sections.execute':review.value?'sections.review':'sections.view'));
@@ -142,7 +154,7 @@ function finishLeave(allow:boolean){leave.value=false;leaveResolve?.(allow);leav
         <template v-if="hasActions" #actions><a-space>
           <a-button class="app-btn-neutral" :disabled="busy" @click="router.push({path:base,query:{dimension:isSection?'section':'legal'}})">{{ t('templates.cancel') }}</a-button>
           <a-button v-if="filling" type="primary" :title="readonlyReason || undefined" :disabled="!ready || !participant || valuesRef?.imageBusy" :loading="busy" @click="save">{{ t('mergedExecution.save') }}</a-button>
-          <a-button v-if="canExecute" type="primary" @click="router.push({path:`${base}/${id}/execute`,query:{scope:'section'}})">{{ t('sections.execute') }}</a-button>
+          <a-button v-if="canExecute" type="primary" :disabled="executeDisabled" :title="executeDisabled?sectionBlockedTitle:undefined" @click="router.push({path:`${base}/${id}/execute`,query:{scope:'section'}})">{{ t('sections.execute') }}</a-button>
           <a-button v-if="submit" type="primary" :disabled="!legalSubmitReady(module,id)" :title="!legalSubmitReady(module,id)?t(legalSubmitBlockedReason(module,id)):undefined" @click="request('submit')">{{ t('vehicle.submit') }}</a-button>
           <a-button v-if="withdraw" class="app-btn-neutral" @click="request('withdraw')">{{ t('taskWithdrawal.submissionAction') }}</a-button>
           <a-button v-if="review" class="app-btn-neutral" @click="request('reject')">{{ t('vehicle.reject') }}</a-button>
@@ -152,6 +164,7 @@ function finishLeave(allow:boolean){leave.value=false;leaveResolve?.(allow);leav
       </AppDetailHeader>
       <TaskPauseNotice :project="record.project" :status="record.status==='withdrawn' && !childLocked(record.project,record.status)?'active':record.status" />
       <a-alert v-if="isSection && filling && !ready" type="warning">{{ t('mergedExecution.blocked') }}</a-alert>
+      <a-alert v-if="isSection && !filling && executeBlocked" type="warning">{{ sectionBlockedTitle }}</a-alert>
       <a-alert v-if="!isSection && current && pendingDependencies(current).length && !['reviewing','completed','rejected'].includes(current.status)" type="warning">{{ t('mergedExecution.submitBlocked') }}</a-alert>
       <a-alert v-if="sourceChanged" type="warning">{{ t('mergedExecution.savedSourceChanged') }}</a-alert>
       <TaskInformationSection><dl class="execution-facts"><div v-for="key in informationFields" :key="key" :data-information-field="key"><dt><AppFieldLabel context="detail" colon :text="informationLabel(key)" /></dt><dd><AppStatusTag v-if="key==='status'" :role="statusRole(childDisplayStatus(record.project,record.status),'tasks')" :label="informationValue(key)" /><template v-else>{{ informationValue(key) }}</template></dd></div></dl></TaskInformationSection>

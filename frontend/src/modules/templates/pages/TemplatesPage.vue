@@ -5,6 +5,7 @@ import { useSamePageNavigation } from '../../../shared/composables/samePageNavig
 import { computed, reactive, ref, watch, toRaw, nextTick } from 'vue';
 import { useRouter, useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import { useI18n } from 'vue-i18n';
+import ExcelJS from 'exceljs';
 import { type TableColumnData, type FileItem, Message } from '@arco-design/web-vue';
 import {
   IconFolder, IconPlus, IconSearch, IconRefresh, IconDownload, IconUpload, IconFilter, IconSettings, IconMore,
@@ -23,10 +24,14 @@ import ColumnSettingsPopover, { type ColumnSettingsItem } from '../../../shared/
 import { useTaskCenterStore } from '../../task-center/stores/taskCenter';
 import { useUserProfileStore } from '../../../app/stores/userProfile';
 import { makeTemplateExport } from '../data/export';
-import { makeTemplateImportTemplate, parseTemplateImportFile } from '../data/import';
+import { makeTemplateImportTemplate, parseTemplateImportFile, type TemplateImportResult, type TemplateImportRow, type TemplateImportEntryRow, type TemplateImportSheetLabels } from '../data/import';
+import { tagRecords } from '../../tags/data/tags';
 import {
   TEMPLATE_STATUS_CODES, TEMPLATE_REGION_CODES, TEMPLATE_COUNTRY_CODES, TEMPLATE_REGION_COUNTRY_MAP, TEMPLATE_VEHICLE_TYPE_CODES,
+  TEMPLATE_REGULATIONS, TEMPLATE_REFERENCE_KEYS, REF_KEY_TO_TYPE,
+  FIELD_TO_REF_KEY, regulationRegionOf, regulationCountryOf,
   templateRecords as records, commitTemplateRecords, type TemplateRecord,
+  type Entry,
 } from '../data/templates';
 
 import { MOCK_CURRENT_USER as TEMPLATE_CURRENT_USER } from '../data/templates';
@@ -465,18 +470,254 @@ async function confirmConfigExport() {
 }
 
 /* ---------------------------------------------- 配置态导入（DESIGN.md · Batch import baseline）
-   打开弹窗即预生成 4 列导入模版，下载动作从用户点击同步发起；提交后按当前类型 tab
-   补齐系统字段、写入主数据，并登记到「导入导出–导入数据」。 */
+   双工作表导入模版（2026-12-25 字段对齐裁决）：字段与「新增模版」表单逐列对齐。
+   「模版信息」= 当前页签类型 basicKeys 的全部字段（顺序、标签、必填星号与基本信息表单一致）；
+   「配置信息」= 编辑器固定列 + 当前类型 extraKeys 列（顺序、标签与配置信息表格一致）+ 表头字段辅助列。
+   打开弹窗即预生成，下载动作从用户点击同步发起；提交后按当前类型 tab 写入主数据并登记任务。
+   行级校验：有效模版入库（待提交），失败行计入错误数据工作簿可在任务抽屉下载。 */
 const importOpen = ref(false);
 const importing = ref(false);
 const importFiles = ref<FileItem[]>([]);
 const importTemplateBlob = ref<Blob | null>(null);
-const importLabels = computed(() => [`${t('templates.name')} *`, t('templates.description'), t('templates.regulation'), t('templates.version')]);
+
+/** 与 VehicleTemplateEditor.basicKeys 同序、同字段（含按类型裁剪）。 */
+function importBasicKeys(type: string): string[] {
+  return [
+    'name',
+    ...(type === 'technical' ? ['regulationType'] : []),
+    ...(type !== 'vehicle' ? ['regulation'] : []),
+    'region', 'country', 'vehicleType', 'version', 'baseVersion',
+    ...(TEMPLATE_REFERENCE_KEYS[type] || []),
+    'description', 'versionNote',
+  ];
+}
+/** 与 VehicleTemplateEditor.extraKeys 同序、同字段。 */
+function importExtraKeys(type: string): string[] {
+  switch (type) {
+    case 'vehicle': return ['tag'];
+    case 'technical': return ['tag', 'partsCertificate', 'vehicle'];
+    case 'testing': return ['tag', 'technical', 'note'];
+    case 'report': return ['tag', 'technical', 'testing', 'note'];
+    case 'certificate': return ['tag', 'technical', 'report', 'note'];
+    default: return ['tag', 'note'];
+  }
+}
+/** 与 VehicleTemplateEditor.basicLabel 完全一致的字段标签口径。 */
+const BASIC_EDITOR_KEYS = ['versionNote', 'baseVersion', 'version', 'regulationType', 'refVehicle', 'refTechnical', 'refTesting', 'refReport'];
+function importBasicLabel(key: string) { return BASIC_EDITOR_KEYS.includes(key) ? t(`templateEditor.${key}`) : t(`templates.${key}`); }
+/** 基本信息表单中非必填的字段（与 a-form-item :required 一致）。 */
+const OPTIONAL_BASIC_KEYS = ['description', 'versionNote', 'baseVersion'];
+/** 「表头字段」辅助列：编辑器在格式=表格时通过弹窗设置，导入文件用此列表达。 */
+const IMPORT_COLUMNS_KEY = 'columns';
+
+/** 导入模版的表头标签、列 key 与工作表名称：随当前类型 tab 与新增模版表单一致。 */
+const importSheetLabels = computed<TemplateImportSheetLabels>(() => {
+  const type = active.value;
+  const basicKeys = importBasicKeys(type);
+  const extraKeys = importExtraKeys(type);
+  const entryKeys = ['template', 'number', 'name', 'format', ...extraKeys, IMPORT_COLUMNS_KEY];
+  const sample: Record<string, string> = {
+    name: '示例模版（可删除此行）',
+    regulationType: t('templateEditor.basicRegulation'), regulation: TEMPLATE_REGULATIONS[0],
+    region: t('templates.regions.europe'), country: t('templates.countries.eu'), vehicleType: t('templates.vehicleTypes.m1n1'),
+    version: 'V1.0.0', baseVersion: '', refVehicle: '', refTechnical: '', refTesting: '', refReport: '',
+    description: '示例描述', versionNote: '',
+  };
+  const entrySample: Record<string, string> = {
+    template: '示例模版（可删除此行）', number: '01', name: '整备质量（kg）', format: t('templates.number'),
+    tag: '项目经理', partsCertificate: t('templateEditor.no'), vehicle: '', technical: '', testing: '', report: '', note: '',
+    [IMPORT_COLUMNS_KEY]: '尺寸项目|数值（mm）',
+  };
+  return {
+    sheetBasic: t('templateImport.sheetBasic'),
+    sheetEntries: t('templateImport.sheetEntries'),
+    basicKeys,
+    basic: basicKeys.map(key => `${importBasicLabel(key)}${OPTIONAL_BASIC_KEYS.includes(key) ? '' : ' *'}`),
+    entryKeys,
+    entries: [
+      `${t('templates.name')} *`,
+      `${t('templateEditor.number')} *`,
+      `${t('templateEditor.configItem')} *`,
+      `${t('templateEditor.configFormat')} *`,
+      ...extraKeys.map(key => `${t(`templateEditor.${key}`)}${['tag', 'partsCertificate'].includes(key) ? ' *' : ''}`),
+      t('templateImport.entryColumnsField'),
+    ],
+    basicSample: basicKeys.map(key => sample[key] ?? ''),
+    entrySample: entryKeys.map(key => entrySample[key] ?? ''),
+  };
+});
+
+/** 下拉字段：接受 code 或与编辑器一致的显示文案，返回 code。 */
+function codeFromLabel(codes: readonly string[], label: string, labelOf: (code: string) => string): string {
+  const text = label.trim();
+  if (!text) return '';
+  if (codes.includes(text)) return text;
+  for (const code of codes) if (labelOf(code) === text) return code;
+  return '';
+}
+function importFormatCode(label: string): string {
+  const text = label.trim();
+  const lower = text.toLowerCase();
+  if (['text', 'number', 'ordered', 'table', 'rich'].includes(lower)) return lower;
+  for (const code of ['text', 'number', 'ordered', 'table', 'rich']) {
+    // 格式文案来源：templates.text/number/table/rich；有序编号为 templateEditor.ordered
+    const labelKey = code === 'ordered' ? 'templateEditor.ordered' : `templates.${code}`;
+    if (te(labelKey) && t(labelKey) === text) return code;
+  }
+  return '';
+}
+function importTagId(label: string): string {
+  const text = label.trim();
+  if (!text) return '';
+  return tagRecords.value.find(record => record.id === text || record.name === text)?.id || '';
+}
+function importYesNo(label: string): string {
+  const text = label.trim().toLowerCase();
+  if (text === 'yes' || text === t('templateEditor.yes')) return 'yes';
+  if (text === 'no' || text === t('templateEditor.no')) return 'no';
+  return '';
+}
+
+type ImportRecordResult = { record: TemplateRecord } | { error: string };
+/**
+ * 校验并将一行「模版信息」转为 TemplateRecord，字段口径与新增/编辑表单一致。
+ * 失败时返回原因码（对应 templateImport.errorReasons）。
+ */
+function buildImportedRecord(row: TemplateImportRow, type: string, now: Date, index: number): ImportRecordResult {
+  const c = row.cells;
+  const name = (c.name || '').trim();
+  if (!name) return { error: 'required' };
+  if (name.length > 20 || (c.description || '').length > 200 || (c.versionNote || '').length > 200 || (c.version || '').length > 20) return { error: 'length' };
+  const version = (c.version || '').trim() || 'V1.0.0';
+  // 版本号不可与同类型已完成版本或历史版本重复（与编辑器 save 校验一致）
+  if (records.value.some(item => item.type === type && (item.version === version || item.history?.some(history => history.version === version)))) return { error: 'version' };
+
+  const scoped = type !== 'vehicle';
+  let regulation = '';
+  if (scoped) {
+    regulation = (c.regulation || '').trim();
+    if (!(TEMPLATE_REGULATIONS as readonly string[]).includes(regulation)) return { error: 'regulation' };
+  }
+  let regulationType = '';
+  if (type === 'technical') {
+    const text = (c.regulationType || '').trim();
+    if (text === 'basic' || text === t('templateEditor.basicRegulation')) regulationType = 'basic';
+    else if (text === 'single' || text === t('templateEditor.single')) regulationType = 'single';
+    else return { error: 'regulationType' };
+  }
+  const region = codeFromLabel(TEMPLATE_REGION_CODES, c.region || '', code => t(`templates.regions.${code}`));
+  if (!region) return { error: 'region' };
+  if (scoped && regulationRegionOf(regulation) !== region) return { error: 'region' };
+  const country = codeFromLabel(TEMPLATE_COUNTRY_CODES, c.country || '', code => t(`templates.countries.${code}`));
+  if (!country || !(TEMPLATE_REGION_COUNTRY_MAP[region] || []).includes(country)) return { error: 'country' };
+  if (scoped && regulationCountryOf(regulation, region) !== country) return { error: 'country' };
+  const vehicleType = codeFromLabel(TEMPLATE_VEHICLE_TYPE_CODES, c.vehicleType || '', code => t(`templates.vehicleTypes.${code}`));
+  if (!vehicleType) return { error: 'vehicleType' };
+
+  const record: TemplateRecord = {
+    id: `TPL-IMP-${now.getTime()}-${index}`,
+    type, name, description: (c.description || '').trim() || '—', regulation: regulation || '—',
+    region, country, vehicleType, version, status: 'submitting',
+    createdBy: currentUser.value, created: dayText(now), updatedBy: currentUser.value, updated: dayText(now), submitter: currentUser.value,
+    entries: [],
+  };
+  if (regulationType) record.regulationType = regulationType;
+  if ((c.versionNote || '').trim()) record.versionNote = c.versionNote.trim();
+
+  // 基础版本：同类型已完成历史模版，按 id / 名称+版本号 / 名称匹配
+  const baseText = (c.baseVersion || '').trim();
+  if (baseText) {
+    const base = records.value.find(item => item.type === type && item.status === 'completed'
+      && (item.id === baseText || item.name === baseText || `${item.name}  ${item.version}` === baseText));
+    if (!base) return { error: 'baseVersion' };
+    record.baseVersion = base.id;
+  }
+  // 模版级引用：对应类型的已完成未停用模版；法规约束类型须同法规（与编辑器 references 一致）
+  for (const refKey of TEMPLATE_REFERENCE_KEYS[type] || []) {
+    const text = (c[refKey] || '').trim();
+    if (!text) return { error: 'templateRef' };
+    const refType = REF_KEY_TO_TYPE[refKey];
+    const candidate = records.value.find(item => item.type === refType && item.status === 'completed' && !item.disabled
+      && (item.id === text || item.name === text || `${item.name}  ${item.version}` === text));
+    if (!candidate) return { error: 'templateRef' };
+    if (['testing', 'report', 'certificate'].includes(type) && regulation
+      && candidate.regulation !== regulation
+      && !(refType === 'technical' && records.value.find(up => up.id === candidate.refTechnical)?.regulation === regulation)) return { error: 'templateRef' };
+    (record as unknown as Record<string, unknown>)[refKey] = candidate.id;
+  }
+  return { record };
+}
+
+type ImportEntryResult = { entry: Entry; refs: { key: string; text: string }[] } | { error: string };
+/** 校验并将一行「配置信息」转为 Entry；引用列先收集，第二遍统一解析。 */
+function buildImportedEntry(row: TemplateImportEntryRow, type: string): ImportEntryResult {
+  const c = row.cells;
+  const number = (c.number || '').trim();
+  const name = (c.name || '').trim();
+  if (!number || !name) return { error: 'required' };
+  if (number.length > 50 || name.length > 20) return { error: 'length' };
+  const format = importFormatCode(c.format || '');
+  if (!format) return { error: 'format' };
+  const tag = importTagId(c.tag || '');
+  if (!tag) return { error: 'tag' };
+  let columns: string[] | undefined;
+  if (format === 'table') {
+    columns = (c[IMPORT_COLUMNS_KEY] || '').split(/[|｜]/).map(value => value.trim());
+    if (!columns.length || columns.some(column => !column) || new Set(columns).size !== columns.length) return { error: 'columns' };
+  }
+  const entry: Entry = {
+    id: `imp-${row.row}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name, number, format, note: (c.note || '').trim(), tag,
+    ...(columns ? { columns } : {}),
+  };
+  if (type === 'technical') {
+    const partsCertificate = importYesNo(c.partsCertificate || '');
+    if (!partsCertificate) return { error: 'partsCertificate' };
+    entry.partsCertificate = partsCertificate;
+  }
+  const refs: { key: string; text: string }[] = [];
+  for (const key of importExtraKeys(type)) {
+    if (!['vehicle', 'technical', 'testing', 'report'].includes(key)) continue;
+    const text = (c[key] || '').trim();
+    if (text) refs.push({ key, text });
+  }
+  // 报告类型技术资料字段与测试记录字段互斥；证书类型至多一个引用字段且非有序编号（与编辑器校验一致）
+  if (type === 'report' && refs.some(ref => ref.key === 'technical') && refs.some(ref => ref.key === 'testing')) return { error: 'reference' };
+  if (type === 'certificate' && (refs.length > 1 || (refs.length && format === 'ordered'))) return { error: 'reference' };
+  return { entry, refs };
+}
+
+/** 错误数据工作簿：错误说明列置首列（表头加粗、数据行红字），随后回显两工作表全部原始列。 */
+async function makeImportErrorWorkbook(errorHeaders: string[], errorRows: (string | number)[][]): Promise<Blob> {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Errors');
+  sheet.addRow(errorHeaders);
+  sheet.getRow(1).font = { bold: true };
+  sheet.getRow(1).height = 26;
+  sheet.columns = errorHeaders.map((_, index) => ({ width: index === 0 ? 40 : 18 }));
+  for (const row of errorRows) {
+    const added = sheet.addRow(row);
+    added.getCell(1).font = { color: { argb: 'FFFF0000' } };
+  }
+  return new Blob([await workbook.xlsx.writeBuffer() as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+function importErrorReason(code: string): string {
+  const key = `templateImport.errorReasons.${code}`;
+  return te(key) ? t(key) : code;
+}
+
+/** 引用单元格格式：「上游模版名称 / 配置项名称」（同时兼容「模版名称::配置项名称」）。 */
+function parseReferenceText(text: string): { templateName: string; entryName: string } | null {
+  const match = text.trim().match(/^(.*?)\s*(?:\/\/|::|\/|／)\s*(.+)$/);
+  if (!match) return null;
+  return { templateName: match[1]!.trim(), entryName: match[2]!.trim() };
+}
+
 function openImport() {
   importOpen.value = true;
   importFiles.value = [];
   importTemplateBlob.value = null;
-  void makeTemplateImportTemplate(importLabels.value).then(blob => { importTemplateBlob.value = blob; });
+  void makeTemplateImportTemplate(importSheetLabels.value).then(blob => { importTemplateBlob.value = blob; });
 }
 function onImportFilesChange(fileList: FileItem[]) { importFiles.value = fileList.slice(-1); }
 function downloadImportTemplate() {
@@ -490,6 +731,7 @@ function downloadImportTemplate() {
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
 async function confirmImport() {
   if (importing.value) return;
   const file = importFiles.value[0]?.file;
@@ -498,28 +740,103 @@ async function confirmImport() {
   if (file.size > 20 * 1024 * 1024) { Message.error(t('templateImport.size')); return; }
   importing.value = true;
   try {
-    const rows = await parseTemplateImportFile(file);
-    if (!rows.length) { Message.error(t('templates.importNoRows')); return; }
+    let parsed: TemplateImportResult;
+    try {
+      parsed = await parseTemplateImportFile(file, importSheetLabels.value);
+    } catch (error) {
+      if (String((error as Error)?.message || '').startsWith('missing-')) { Message.error(t('templateImport.badHeader')); return; }
+      throw error;
+    }
+    if (!parsed.rows.length && !parsed.orphanEntries.length) { Message.error(t('templates.importNoRows')); return; }
+
+    const labels = importSheetLabels.value;
+    const type = active.value;
     const now = new Date();
-    const created: TemplateRecord[] = rows.map((entry, index) => ({
-      id: `TPL-IMP-${now.getTime()}-${index}`,
-      type: active.value,
-      name: entry.name,
-      description: entry.description || '—',
-      regulation: entry.regulation || '—',
-      region: TEMPLATE_REGION_CODES[0],
-      country: TEMPLATE_COUNTRY_CODES[0],
-      vehicleType: TEMPLATE_VEHICLE_TYPE_CODES[0],
-      version: entry.version,
-      status: 'submitting',
-      createdBy: currentUser.value,
-      created: dayText(now),
-      updatedBy: currentUser.value,
-      updated: dayText(now),
-      submitter: currentUser.value,
-      entries: [],
-    }));
-    records.value.unshift(...created);
+    const errorHeaders = [
+      t('taskCenter.errorColumn'), t('templateImport.errorSheet'), t('templateImport.errorRow'), t('templates.name'),
+      ...labels.basic.map(label => `${labels.sheetBasic}·${label}`),
+      ...labels.entries.map(label => `${labels.sheetEntries}·${label}`),
+    ];
+    const errorRows: (string | number)[][] = [];
+    let failCount = 0;
+    const fail = (reason: string, sheet: string, rowNumber: number, templateName: string, basicCells?: Record<string, string>, entryCells?: Record<string, string>) => {
+      failCount += 1;
+      errorRows.push([
+        importErrorReason(reason), sheet, rowNumber, templateName,
+        ...labels.basicKeys.map(key => basicCells?.[key] ?? ''),
+        ...labels.entryKeys.map(key => entryCells?.[key] ?? ''),
+      ]);
+    };
+
+    // 第一遍：模版基本字段与配置项基础校验（不解析跨模版引用）
+    const created: TemplateRecord[] = [];
+    const rowByRecord = new Map<string, TemplateImportRow>();
+    const pending: { record: TemplateRecord; entry: Entry; key: string; text: string; entryRow: TemplateImportEntryRow }[] = [];
+    parsed.rows.forEach((row, index) => {
+      const built = buildImportedRecord(row, type, now, index);
+      if ('error' in built) { fail(built.error, labels.sheetBasic, row.row, row.name, row.cells); return; }
+      const record = built.record;
+      // 基础版本且本行无配置项时，继承其配置项（与编辑器 inherit 一致）
+      if (record.baseVersion && !row.entries.length) {
+        const base = records.value.find(item => item.id === record.baseVersion);
+        if (base) record.entries = structuredClone(toRaw(base.entries));
+      }
+      rowByRecord.set(record.id, row);
+      created.push(record);
+      for (const entryRow of row.entries) {
+        const result = buildImportedEntry(entryRow, type);
+        if ('error' in result) { fail(result.error, labels.sheetEntries, entryRow.row, entryRow.template, undefined, entryRow.cells); continue; }
+        record.entries.push(result.entry);
+        for (const ref of result.refs) pending.push({ record, entry: result.entry, key: ref.key, text: ref.text, entryRow });
+      }
+    });
+    for (const entry of parsed.orphanEntries) fail('orphan', labels.sheetEntries, entry.row, entry.template, undefined, entry.cells);
+
+    // 第二遍：解析跨模版引用（2026-12-25 用户裁决：同文件优先，其次系统已有）
+    const findSource = (templateName: string, entryName: string, refType: string) => {
+      const inFile = created.filter(candidate => candidate.type === refType && candidate.name === templateName);
+      for (const candidate of inFile) {
+        const entry = candidate.entries.find(item => item.name === entryName);
+        if (entry) return { template: candidate, entry };
+      }
+      const existing = records.value.filter(candidate => candidate.type === refType && candidate.status === 'completed' && !candidate.disabled && candidate.name === templateName);
+      for (const candidate of existing) {
+        const entry = candidate.entries.find(item => item.name === entryName);
+        if (entry) return { template: candidate, entry };
+      }
+      return null;
+    };
+    for (const item of pending) {
+      const parsedRef = parseReferenceText(item.text);
+      // 引用列 key 即上游模版类型 code（vehicle / technical / testing / report）
+      const source = parsedRef ? findSource(parsedRef.templateName, parsedRef.entryName, item.key) : null;
+      const mismatch = source && type === 'certificate'
+        && (source.entry.format !== item.entry.format
+          || (item.entry.format === 'table' && JSON.stringify(source.entry.columns) !== JSON.stringify(item.entry.columns)));
+      if (!source || mismatch) {
+        item.record.entries = item.record.entries.filter(entry => entry.id !== item.entry.id);
+        fail('reference', labels.sheetEntries, item.entryRow.row, item.entryRow.template, undefined, item.entryRow.cells);
+        continue;
+      }
+      (item.entry as unknown as Record<string, unknown>)[item.key] = source.entry.id;
+      const templateRefField = FIELD_TO_REF_KEY[item.key];
+      if (templateRefField && !item.record[templateRefField as 'refVehicle' | 'refTechnical' | 'refTesting' | 'refReport']) {
+        (item.record as unknown as Record<string, unknown>)[templateRefField] = source.template.id;
+      }
+    }
+
+    // 模版级检验：无有效配置项的模版不落库（避免空壳记录）
+    const okRows = created.filter(record => {
+      if (!record.entries.length) {
+        const row = rowByRecord.get(record.id);
+        fail('noEntry', labels.sheetBasic, row?.row ?? 0, record.name, row?.cells);
+        return false;
+      }
+      return true;
+    });
+    if (okRows.length) records.value.unshift(...okRows);
+
+    const errorBlob = failCount ? await makeImportErrorWorkbook(errorHeaders, errorRows) : undefined;
     taskCenter.addImportTask({
       id: `imp-${now.getTime()}`,
       module: 'templates',
@@ -528,9 +845,11 @@ async function confirmImport() {
       time: clockText(now),
       status: 'processing',
       progress: 60,
-      total: rows.length,
-      ok: rows.length,
-      fail: 0,
+      total: okRows.length + failCount,
+      ok: okRows.length,
+      fail: failCount,
+      errorUrl: errorBlob ? URL.createObjectURL(errorBlob) : undefined,
+      errorName: errorBlob ? `${t('templates.config')}_导入错误数据_${dayText(now)}_${dateStamp(now).slice(8)}.xlsx` : undefined,
     });
     importOpen.value = false;
     current.value = 1;

@@ -163,6 +163,27 @@ export function sectionCanFill(module: Module, id: string) {
   const rows = children(module).filter(row => row.sectionItemId === id);
   return rows.length > 0 && !rows.some(row => childLocked(row.project, row.status) || mainTaskClosed(row.project)) && !['completed','voided','withdrawn'].includes(sectionStatus(module,id)) && (module === 'testing' || !rows.some(row => pendingDependencies(row).length));
 }
+/** 分项【执行】入口恒在（2026-12-25 用户裁决）：不可填写时给出结构化原因，供列表禁用 title 与详情警示条使用。 */
+export function sectionBlockedReason(module: Module, id: string): { kind: 'identity' | 'upstream' | 'closed' | 'fields' | 'paused'; sources?: string[] } | undefined {
+  const rows = children(module).filter(row => row.sectionItemId === id);
+  if (!rows.length) return { kind: 'paused' };
+  if (rows.some(row => childLocked(row.project, row.status) || mainTaskClosed(row.project))) return { kind: 'paused' };
+  if (['completed','voided','withdrawn'].includes(sectionStatus(module, id))) return { kind: 'closed' };
+  const section = items.find(item => item.id === id);
+  const sectionOwner = section?.executor || '';
+  const mine = (tag?: string) => [MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(nameOf((tag && section?.tagOwners?.[tag]) || sectionOwner));
+  if (!fieldsFor(module, id).some(field => field.entry.format !== 'ordered' && !isReferenceField(module, field) && !locks(module, field).length && mine(field.entry.tag))) return { kind: 'identity' };
+  const pending = (module === 'testing') ? [] : rows.flatMap(row => pendingDependencies(row)).filter((v, i, a) => a.indexOf(v) === i);
+  if (pending.length) {
+    const sources = [...new Set(rows.flatMap(row => REFERENCE_FIELDS.filter(field => pendingDependencies(row).includes(field)).map(field => moduleOf(field))))];
+    return { kind: 'upstream', sources: sources.filter(Boolean) as string[] };
+  }
+  if (!sectionCanFill(module, id)) return { kind: 'paused' };
+  return undefined;
+}
+function moduleOf(field: 'refVehicle' | 'refTechnical' | 'refTesting' | 'refReport'): string | undefined {
+  return field === 'refVehicle' ? 'vehicle' : field === 'refTechnical' ? 'technical' : field === 'refTesting' ? 'testing' : field === 'refReport' ? 'reports' : undefined;
+}
 export function sectionHasEditableFields(module: Module, id: string) {
   if(!sectionCanFill(module,id)) return false;
   const section=items.find(item=>item.id===id);
