@@ -1,3 +1,4 @@
+import { PENDING_EXECUTION_EXAMPLES, pendingExampleTypes, pendingCertificateTemplateId } from '../../task-execution/data/pendingExamples';
 import { SUBMISSION_EXAMPLES } from '../../task-execution/data/submissionExamples';
 import type { Item, SectionEntry } from './items';
 import { fixtureRegulationScope } from '../../projects/data/regulationCatalog';
@@ -179,5 +180,24 @@ export function ensureSectionSeeds(project: string, children: readonly { code: s
     if (sectionSeeds.some(row => row.project === project && row.type === type)) continue;
     const status = child.status as Item['status'];
     sectionSeeds.push(seedSection({ project, type, status, law: '' }, `${project}-${type}-section`));
+  }
+}
+
+// Already-dispatched section configurations; only the target execution remains pending.
+for (const example of PENDING_EXECUTION_EXAMPLES) {
+  const law = fixtureRegulationScope(example.project).regulations[0]!;
+  for (const type of pendingExampleTypes(example.type)) {
+    const target = type === example.type;
+    const code = type === 'test' ? 'testing' : type;
+    sectionSeeds.push({
+      id: `${example.project}-${type}-section`, project: example.project, type,
+      status: target ? 'active' : 'completed', law,
+      start: target ? '2026-11-25' : '2026-11-21', end: '2026-12-31', actual: target ? '' : '2026-11-24',
+      executor: 'demo-wang', reviewer: 'section-reviewer', executionSubmitted: true,
+      ...(target && type !== 'vehicle' ? { demoTaskStatus: 'pending' as const } : {}),
+      entries: type === 'vehicle' ? [] : [{ id: `${example.project}-${type}-entry-1`, law,
+        template: target && type === 'certificate' ? pendingCertificateTemplateId(law) : fixtureRegulationTemplateId(code,law), externalReview: type === 'technical' ? false : undefined,
+        approval: target ? 'pending' : 'completed' }],
+    });
   }
 }

@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import FileAttachmentRow from '../../../shared/components/FileAttachmentRow.vue';
+import { approvalBusinessEvents as approvalExampleEvents } from '../../../shared/approvalFlow';
+import { startApprovalRound, type ApprovalFlow as ApprovalFlowState } from '../../../shared/approvalFlow';
+import { approvalBridgeEnabled, submitApprovalBinding, bindingApprovalFlow, approvalBindingStatus, type ApprovalBinding } from '../../../shared/approvalBridge';
+import ApprovalFlow from '../../../shared/components/ApprovalFlow.vue';
 import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch, type Component } from 'vue';
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
@@ -130,6 +135,7 @@ function runAction(action: RowAction, row: LibraryRecord) {
   if (!rowActions(row).includes(action)) return;
   if (action === 'delete') { remove(row); return; }
   if (action === 'withdraw') {
+    if(approvalBridgeEnabled || row.approvalFlow){void router.push(`${base}/${row.id}`);return;}
     ask(label('withdrawConfirm'), () => {
       if (row.status !== 'reviewing' || !isSubmitter(row)) return;
       row.status = 'withdrawn';
@@ -143,7 +149,7 @@ function runAction(action: RowAction, row: LibraryRecord) {
 }
 const current = computed(() => rows.value.find(row => row.id === route.params.id));
 const editing = computed(() => route.params.id === 'new' || (route.params.mode === 'edit' && !!current.value && ['submitting', 'rejected', 'withdrawn'].includes(current.value.status)));
-const reviewing = computed(() => current.value?.status === 'reviewing' && isReviewer(current.value));
+const reviewing = computed(() => !(approvalBridgeEnabled || current.value?.approvalFlow) && current.value?.status === 'reviewing' && isReviewer(current.value));
 const errors = ref<string[]>([]);
 const draft = ref<LibraryRecord>(); const snapshot = ref(''); const busy = ref(false);
 const selectedProject = computed(() => projects.value.find(p => p.id === draft.value?.project));
@@ -229,7 +235,7 @@ function invalidEntryField(entry: LibraryEntry, submit: boolean): string {
   if (entryFiles(entry).length > 5 || (submit && !entryFiles(entry).length)) return 'certificateFile';
   return '';
 }
-function save(submit: boolean) {
+async function save(submit: boolean) {
   if (busy.value || !editing.value || !draft.value) return;
   const row = draft.value; errors.value = [];
   if (!row.project || !row.entries.length) errors.value.push(label('required'));
@@ -246,9 +252,18 @@ function save(submit: boolean) {
     return;
   }
   busy.value = true;
+  let binding:ApprovalBinding|undefined;
+  if(submit && approvalBridgeEnabled) {
+   try {binding=await submitApprovalBinding('certificate-management',row.id,{formData:{name:row.name,project:row.project,regulation:row.entries[0]?.regulation,number:row.entries[0]?.number,issuer:row.entries[0]?.issuer,agency:row.entries[0]?.agency,issued:row.entries[0]?.issued,expires:row.entries[0]?.expires,status:'reviewing'}},crypto.randomUUID());}
+   catch {busy.value=false;Message.error(t('approvalFlow.loadFailed'));return;}
+  }
   if (!current.value) appendLibraryEvent(row, 'create', MOCK_CURRENT_USER.name);
   appendLibraryEvent(row, submit ? 'submit' : 'draft', MOCK_CURRENT_USER.name);
-  row.status = submit ? 'reviewing' : 'submitting';
+  row.status = submit ? binding ? approvalBindingStatus(binding)??'reviewing' : 'reviewing' : 'submitting';
+  if(binding)row.approvalFlow=bindingApprovalFlow(binding)??undefined;
+  else if(submit && row.approvalFlow?.definitionId?.startsWith('opendata-example-')) {
+   const last=row.approvalFlow.rounds.at(-1)!;row.approvalFlow=startApprovalRound(row.approvalFlow,{id:crypto.randomUUID(),initiator:{id:MOCK_CURRENT_USER.name,name:MOCK_CURRENT_USER.name},time:new Date().toISOString(),nodes:last.nodes,definitionId:last.definitionId,definitionRevision:last.definitionRevision});
+  }
   row.name = row.entries.map(entry => entry.name?.trim()).filter(Boolean).join('、');
   const saved = { ...row, name: row.name, entries: row.entries.map(e => ({ ...e, files: [...entryFiles(e)], file: null, number: e.number.trim(), name: e.name?.trim(), issuer: e.issuer.trim(), agency: e.agency.trim() })), history: [...row.history] };
   const index = rows.value.findIndex(r => r.id === row.id); if (index < 0) rows.value.unshift(saved); else rows.value[index] = saved;
@@ -304,6 +319,19 @@ function openApproval(result: 'completed' | 'rejected') { if (!reviewing.value |
 // 查看任务详情：新标签页打开任务详情路由（2026-12-15 用户裁决），不离开当前证书编辑上下文。
 function openProjectDetail() { if (!draft.value?.project) return; const url = router.resolve(`/projects/${draft.value.project}`).href; window.open(url, '_blank', 'noopener'); }
 function closeApproval() { if (busy.value) return; approval.value = undefined; approvalOpinion.value = ''; approvalError.value = false; }
+function localFlowChanged(flow:ApprovalFlowState) {
+ if(!draft.value||!current.value)return;const flowState=flow.rounds.at(-1)!.status;
+ for(const row of [draft.value,current.value]){row.approvalFlow=flow;row.status=flowState==='active'?'reviewing':flowState==='approved'?'completed':flowState;row.events=approvalExampleEvents(flow).map((event,index)=>({id:flow.rounds.at(-1)!.id+'-'+index,action:event.action,actor:event.actor,time:event.time,comment:event.opinion}));}
+ snapshot.value=state();
+}
+function workflowChanged(binding:ApprovalBinding) {
+ if(!draft.value || !current.value || !binding.current)return;
+ const flow=bindingApprovalFlow(binding);const status=approvalBindingStatus(binding);
+ draft.value.approvalFlow=flow??undefined;current.value.approvalFlow=flow??undefined;
+ if(status){draft.value.status=status;current.value.status=status;}
+ if(flow){const events=approvalExampleEvents(flow).map((event,index)=>({id:flow.rounds.at(-1)!.id+'-'+index,action:event.action,actor:event.actor,time:event.time,comment:event.opinion}));draft.value.events=events;current.value.events=events;}
+ snapshot.value=state();
+}
 function confirmApproval() {
   if (!approval.value || !reviewing.value || !current.value || busy.value) return;
   if (approval.value === 'rejected' && (!approvalOpinion.value.trim() || Array.from(approvalOpinion.value).length > 200)) {
@@ -491,8 +519,8 @@ async function confirmExport() {
             <a-button class="app-btn-neutral" :loading="busy" @click="save(false)">{{ label('save') }}</a-button>
             <a-button type="primary" :loading="busy" @click="save(true)">{{ label('submit') }}</a-button>
           </template>
-          <template v-else-if="current">
-            <a-button v-if="rowActions(current).includes('withdraw')" class="app-btn-neutral" :disabled="busy" @click="runAction('withdraw',current)">{{ label('withdraw') }}</a-button>
+          <template v-else-if="current"><span id="certificate-workflow-actions" />
+            <a-button v-if="!approvalBridgeEnabled && !current.approvalFlow && rowActions(current).includes('withdraw')" class="app-btn-neutral" :disabled="busy" @click="runAction('withdraw',current)">{{ label('withdraw') }}</a-button>
             <a-button v-if="reviewing" class="app-btn-neutral" :disabled="busy" @click="openApproval('rejected')">{{ label('reject') }}</a-button>
             <a-button v-if="reviewing" type="primary" :disabled="busy" @click="openApproval('completed')">{{ label('approve') }}</a-button>
             <a-button v-if="rowActions(current).includes('delete')" class="app-btn-neutral" :disabled="busy" @click="runAction('delete',current)">{{ label('delete') }}</a-button>
@@ -544,7 +572,7 @@ async function confirmExport() {
                 <div class="app-detail-row"><dt class="app-detail-label">{{ label('agency') }}</dt><dd class="app-detail-value">{{ entry.agency || '—' }}</dd></div>
                 <div class="app-detail-row"><dt class="app-detail-label">{{ label('issued') }}</dt><dd class="app-detail-value">{{ entry.issued || '—' }}</dd></div>
                 <div class="app-detail-row"><dt class="app-detail-label">{{ label('expires') }}</dt><dd class="app-detail-value">{{ entry.expires || '—' }}</dd></div>
-                <div class="app-detail-row"><dt class="app-detail-label">{{ label('certificateFile') }}</dt><dd class="app-detail-value"><div v-if="entryFiles(entry).length" class="certificate-file-list"><span v-for="(file, fileIndex) in entryFiles(entry)" :key="fileIndex" class="file-actions"><span class="file-name-unit"><IconFilePdf class="file-type-icon" aria-hidden="true" /><span class="file-name-text">{{ file.name }}</span></span><a-tooltip :content="t('archive.preview')"><button type="button" class="file-action-btn" :aria-label="`${t('archive.preview')} ${file.name}`" @click="previewFile({ file })"><IconEye /></button></a-tooltip><a-tooltip :content="t('archive.download')"><button type="button" class="file-action-btn" :aria-label="`${t('archive.download')} ${file.name}`" @click="download({ file })"><IconDownload /></button></a-tooltip></span></div><template v-else>—</template></dd></div>
+                <div class="app-detail-row"><dt class="app-detail-label">{{ label('certificateFile') }}</dt><dd class="app-detail-value"><div v-if="entryFiles(entry).length" class="certificate-file-list"><FileAttachmentRow v-for="(file, fileIndex) in entryFiles(entry)" :key="fileIndex" :name="file.name" :file="file" /></div><template v-else>—</template></dd></div>
                 <div class="app-detail-row"><dt class="app-detail-label">{{ label('technical') }}</dt><dd class="app-detail-value"><div v-if="entry.technical.length" class="related-records"><router-link v-for="related in entry.technical" :key="related.id" :to="`/tasks/technical/${related.id}`">{{ related.id }}</router-link></div><template v-else>—</template></dd></div>
                 <div class="app-detail-row"><dt class="app-detail-label">{{ label('testing') }}</dt><dd class="app-detail-value"><div v-if="entry.testing.length" class="related-records"><router-link v-for="related in entry.testing" :key="related.id" :to="`/tasks/testing/${related.id}`">{{ related.id }}</router-link></div><template v-else>—</template></dd></div>
                 <div class="app-detail-row"><dt class="app-detail-label">{{ label('report') }}</dt><dd class="app-detail-value"><div v-if="entry.report.length" class="related-records"><router-link v-for="related in entry.report" :key="related.id" :to="`/tasks/reports/${related.id}`">{{ related.id }}</router-link></div><template v-else>—</template></dd></div>
@@ -564,17 +592,14 @@ async function confirmExport() {
               <div class="file-field">
                 <input :id="`certificate-upload-${rowIndex}`" type="file" accept=".pdf,application/pdf" multiple hidden :disabled="entryFiles(record).length >= 5" @change="upload($event, record)" />
                 <div class="file-upload-actions"><a-tooltip :content="label('fileHint')"><a-button class="app-btn-neutral" :disabled="entryFiles(record).length >= 5" :aria-label="`${label('certificateFile')} ${rowIndex + 1}`" @click="chooseFile(rowIndex)"><template #icon><IconUpload /></template>{{ label('uploadFile') }}</a-button></a-tooltip><span class="file-count">{{ entryFiles(record).length }}/5</span></div>
-                <div v-for="(file, fileIndex) in entryFiles(record)" :key="fileIndex" class="uploaded-file">
-                  <IconFilePdf class="file-type-icon" aria-hidden="true" />
-                  <a-link :title="file.name" @click="download({ file })">{{ file.name }}</a-link>
-                  <a-button type="text" status="danger" :aria-label="`${label('removeFile')} ${file.name}`" @click="removeFile(record, fileIndex)">{{ label('removeFile') }}</a-button>
-                </div>
+                <FileAttachmentRow v-for="(file, fileIndex) in entryFiles(record)" :key="fileIndex" :name="file.name" :file="file" editable @remove="removeFile(record, fileIndex)" />
 
               </div>
             </template>
             <template #empty><a-empty :description="label('selectProject')" /></template>
           </a-table>
         </section>
+        <ApprovalFlow v-if="!editing" @local-change="localFlowChanged" @change="workflowChanged" actions-target="certificate-workflow-actions" form-code="certificate-management" :object-id="draft.id" :flow="draft.approvalFlow" :events="timeline.map(event=>({...event,opinion:event.comment}))" :reviewer="draft.reviewer" :submitter="draft.submitter" :status="draft.status" :current-user="MOCK_CURRENT_USER.name" />
         <section v-if="!editing" class="detail-block" :aria-label="label('timeline')">
           <header class="block-header"><h2>{{ label('timeline') }}</h2></header>
           <a-empty v-if="!timeline.length" :description="label('noTimeline')" />
@@ -614,6 +639,7 @@ async function confirmExport() {
             <div class="certificate-import-target"><IconFolder class="import-folder" /><p v-if="importFiles.length" class="selected-filename">{{ importFiles[0]?.file?.name }}</p><p>{{ t('templateImport.hint') }}</p><a-button type="primary" :disabled="importing">{{ t(importFiles.length ? 'templateImport.reupload' : 'templateImport.upload') }}</a-button></div>
           </template>
         </a-upload>
+        <FileAttachmentRow v-for="file in importFiles" :key="file.uid" :name="file.name || file.file?.name || ''" :file="file.file" editable :disabled="importing" @remove="importFiles = []" />
         <div class="certificate-import-notes"><h3>{{ t('templateImport.notes') }}</h3><ol><li v-for="key in IMPORT_NOTE_KEYS" :key="key">{{ label(key) }}</li></ol></div>
         <a-button type="text" :disabled="!importTemplateBlob || importing" @click="downloadImportTemplate"><template #icon><IconDownload /></template>{{ label('template') }}</a-button>
       </div>

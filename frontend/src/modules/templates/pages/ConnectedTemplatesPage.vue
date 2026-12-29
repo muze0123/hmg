@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { regulationChoices } from '../../projects/data/regulationCatalog';
 import { computed, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
@@ -116,7 +117,7 @@ async function publishVersion() {
       <AppFormLayout v-if="draft"><a-form :model="draft" layout="vertical">
         <a-form-item v-for="key in ['templateId','revision','name'] as const" :key="key" required><template #label><AppFieldLabel :text="t(`connected.${key}`)" /></template><a-input v-model="draft[key]" :input-attrs="{'aria-label': t(`connected.${key}`)}" /></a-form-item>
         <a-form-item required><template #label><AppFieldLabel :text="t('connected.kind')" /></template><a-select v-model="draft.kind" @change="draft.referenceVersions = {}" :aria-label="t('connected.kind')"><a-option v-for="kind in kinds" :key="kind" :value="kind">{{ t(`connected.kinds.${kind}`) }}</a-option></a-select></a-form-item>
-        <a-form-item v-if="draft.kind!=='VEHICLE'" required><template #label><AppFieldLabel :text="t('connected.regulationId')" /></template><a-input v-model="draft.regulationId" :input-attrs="{'aria-label': t('connected.regulationId')}" /></a-form-item>
+        <a-form-item v-if="draft.kind!=='VEHICLE'" required><template #label><AppFieldLabel :text="t('connected.regulationId')" /></template><a-select v-model="draft.regulationId" allow-search :options="regulationChoices" :aria-label="t('connected.regulationId')" @change="draft.referenceVersions = {}" /></a-form-item>
         <a-form-item v-for="kind in referenceKinds" :key="kind" required><template #label><AppFieldLabel :text="t('executionWorkspace.referenceTemplate') + ' · ' + t(`connected.kinds.${kind}`)" /></template><a-select v-if="draft.referenceVersions" v-model="draft.referenceVersions[kind]" allow-clear :aria-label="t(`connected.kinds.${kind}`)"><a-option v-for="row in referenceOptions(kind)" :key="row.id" :value="row.id">{{ referenceLabel(row) }}</a-option></a-select></a-form-item>
         <div v-for="(field,index) in draft.fields" :key="field.id" class="field-editor">
           <a-form-item required><template #label><AppFieldLabel :text="t('connected.fieldName')" /></template><a-input v-model="field.label" :input-attrs="{'aria-label': t('connected.fieldName')}" /></a-form-item>

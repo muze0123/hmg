@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {regulationCatalog, REGULATION_COUNTRIES, MAX_TASK_REGULATIONS, validRegulationScope, fixtureRegulationScope} from '../src/modules/projects/data/regulationCatalog.ts';
+import {regulationChoices, regulationsForCountry, regulationCatalog, REGULATION_COUNTRIES, MAX_TASK_REGULATIONS, validRegulationScope, fixtureRegulationScope} from '../src/modules/projects/data/regulationCatalog.ts';
 import {matchingRegulationTemplates, templateRegulation} from '../src/modules/templates/data/regulationMatching.ts';
 test('country applicability uses the OpenData ID/code relation and includes EU',()=>{
  assert.ok(regulationCatalog.every(row=>row.platformId.startsWith('LAW-')&&row.version));
@@ -29,4 +29,15 @@ test('multiple templates can match one law; derived law follows technical refere
  assert.equal(templateRegulation(records[4],records),'A');
  assert.deepEqual(matchingRegulationTemplates(records,'report','A').map(r=>r.id),['report']);
  assert.equal(templateRegulation(records[5],records),'');
+});
+test('template options display names and store the exact task code for each country', () => {
+  assert.equal(new Set(regulationChoices.map(choice => choice.value)).size, regulationCatalog.length);
+  for (const {code, name, country, region} of regulationCatalog) {
+    const choice = regulationChoices.find(item => item.value === code);
+    assert.equal(choice?.label, `${code} · ${name}`);
+    const rows = regulationsForCountry(country);
+    assert.ok(rows.every(row => row.country === country));
+    assert.ok(rows.some(row => row.id === choice.value && row.label === choice.label));
+    assert.ok(validRegulationScope(region, country, [choice.value]));
+  }
 });

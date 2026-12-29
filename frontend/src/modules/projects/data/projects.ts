@@ -1,3 +1,4 @@
+import { PENDING_EXECUTION_EXAMPLES, pendingExampleTypes } from '../../task-execution/data/pendingExamples';
 import { MAIN_TASK_STATUSES, aggregateTaskStatus, type TaskStatus } from '../../../shared/taskLifecycle';
 import { reactive, ref } from 'vue';
 import { fixtureRegulationScope } from './regulationCatalog';
@@ -684,5 +685,78 @@ for (const [index, scenario] of todoScenarios.entries()) {
 }
 for (const task of seeds) if (task.withdrawal) for (const entry of task.history ?? []) {
   if (entry.action === 'withdraw' && !entry.taskCodes.length) entry.withdrawal ??= { ...task.withdrawal };
+}
+// Four dispatched main tasks, each with five unconfigured pending sections.
+for (let index = 0; index < 4; index++) {
+  const task = build(9299 + index, { name: `整车认证协同任务${index + 1}`, status: 'active', owner: MOCK_CURRENT_USER.name,
+    brand: '品牌1', series: 'S1', model: 'M1' });
+  Object.assign(task, fixtureRegulationScope(task.id));
+  task.subTasks = TASK_CODES.map(code => ({ code, status: 'pending', target: '2026-12-31', executor: MOCK_CURRENT_USER.name,
+    reviewer: '李四', template: code === 'vehicle' ? 'TPL-1-3' : '' }));
+  task.history = [{ id: `${task.id}-execute`, action: 'execute', actor: MOCK_CURRENT_USER.name, time: task.updatedAt, taskCodes: [], taskName: task.name }];
+  for (const child of task.subTasks) {
+    const type = (child.code === 'testing' ? 'test' : child.code) as typeof sectionSeeds[number]['type'];
+    sectionSeeds.push({ id: `${task.id}-${type}-section`, project: task.id, type, status: 'pending', law: '',
+      start: task.updatedAt.slice(0, 10), end: child.target, actual: '', executor: MOCK_CURRENT_USER.accountId, reviewer: 'section-reviewer',
+      entries: type === 'vehicle' ? [] : task.regulations!.map((law, row) => ({ id: `${task.id}-${type}-${row}`, law, template: '', externalReview: type === 'technical' ? false : undefined, approval: 'pending' })), executionSubmitted: false });
+    task.history.push({ id: `${task.id}-${type}-create`, action: 'create', actor: MOCK_CURRENT_USER.name, time: task.updatedAt, taskCodes: [child.code], taskName: task.name });
+  }
+  seeds.push(task);
+}
+// Authored pending main tasks contain only platform task facts; execution configuration starts empty.
+const pendingExampleNames = [
+  '智能网联乘用车数据合规初审', '纯电动乘用车认证资料准备',
+  '插电式混合动力车型法规核查', '轻型商用车车型认证评估',
+  '城市客车认证执行配置', '车载语音交互数据合规核查',
+  '驾驶员监测系统认证准备', '车外摄像头数据采集合规评估',
+  '远程车辆诊断服务法规核查', '车载地图服务数据安全评估',
+  '车辆软件升级合规资料核查', '新能源汽车充电数据合规评估',
+  '车联网远程控制功能认证准备', '座舱乘员监测合规执行配置',
+  '车辆紧急呼叫系统法规核查', '智能泊车系统认证资料准备',
+  '车载无线通信模块合规评估', '新能源汽车电池数据法规核查',
+  '车辆行驶数据记录功能认证准备', '跨境车型认证执行配置',
+] as const;
+const pendingExampleBase = Math.max(...seeds.map(task => Number(task.id.replace('PROJ-', '')) || 0));
+export const PENDING_TASK_EXAMPLES: Project[] = pendingExampleNames.map((name, index) => {
+  const time = `2026-12-25 09:${String(index + 1).padStart(2, '0')}:00`;
+  const task = build(pendingExampleBase + index, {
+    name, status: 'pending', type: 'standalone', owner: MOCK_CURRENT_USER.name,
+    priority: PRIORITY_CODES[index % PRIORITY_CODES.length], creator: '张三',
+    createdAt: time, updatedAt: time, updater: '张三', deadline: `2027-01-${String(index + 5).padStart(2, '0')}`,
+    description: `请完成${name}的车型车辆、法规范围和分项信息执行配置。`,
+  });
+  task.history = [{ id: `${task.id}-create`, action: 'create', actor: task.creator, time,
+    taskCodes: [], taskName: task.name }];
+  return task;
+});
+seeds.push(...PENDING_TASK_EXAMPLES);
+// Independent pending execution examples preserve existing record IDs and workflow scenarios.
+for (const example of PENDING_EXECUTION_EXAMPLES) {
+  const scope = fixtureRegulationScope(example.project);
+  const law = scope.regulations[0]!;
+  const task = build(Number(example.project.slice(5)) - 1, {
+    name: example.name, status: 'active', type: 'section', owner: MOCK_CURRENT_USER.name,
+    brand: '品牌1', series: 'S1', model: 'M1', priority: PRIORITY_CODES[Number(example.project.slice(5)) % 4],
+    createdAt: '2026-11-20 09:00:00', updatedAt: '2026-11-25 10:00:00', deadline: '2026-12-31',
+    ...scope, regulations: [law], regulationReferences: scope.regulationReferences.filter(row => row.code === law),
+    subTasks: pendingExampleTypes(example.type).map(type => ({
+      code: type === 'test' ? 'testing' : type, status: type === example.type ? 'pending' : 'completed',
+      target: '2026-12-31', executor: MOCK_CURRENT_USER.name, reviewer: '李四', template: type === 'vehicle' ? 'TPL-1-3' : '',
+    })),
+  });
+  task.history = [{ id: `${task.id}-dispatch`, action: 'execute', actor: task.owner, time: '2026-11-20 10:00:00', taskCodes: [], taskName: task.name }];
+  for (const child of task.subTasks) {
+    task.history.push({ id: `${task.id}-${child.code}-create`, action: 'create', actor: task.owner,
+      time: child.status === 'pending' ? '2026-11-25 09:00:00' : '2026-11-21 09:00:00', taskCodes: [child.code], taskName: task.name });
+    task.history.push({ id: `${task.id}-${child.code}-configured`, action: 'execute', actor: child.executor,
+      time: child.status === 'pending' ? '2026-11-25 10:00:00' : '2026-11-21 10:00:00', taskCodes: [child.code], taskName: task.name });
+    if (child.status === 'completed') {
+      task.history.push({ id: `${task.id}-${child.code}-review`, action: 'review', actor: child.executor,
+        time: '2026-11-24 09:00:00', taskCodes: [child.code], taskName: task.name });
+      task.history.push({ id: `${task.id}-${child.code}-approve`, action: 'approve', actor: child.reviewer,
+        time: '2026-11-24 10:00:00', taskCodes: [child.code], taskName: task.name, comment: '上游配置核对通过' });
+    }
+  }
+  seeds.push(task);
 }
 export const projects = ref<Project[]>(seeds);

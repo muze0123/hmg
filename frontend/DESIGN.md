@@ -2247,3 +2247,15 @@ Recorded here so they are corrected upstream rather than silently absorbed. In e
 - **契约.** ① 行操作：分项 tab 参与身份（执行人/协作分工）且状态非 withdrawn 时恒渲染【执行】；`sectionBlockedReason` 返回阻断原因（upstream/identity/paused/closed），按钮 `disabled` + `title` 气泡（上游来源模块名列表，vehicle→车型配置）。② 详情页：`canExecute` 放宽为参与身份+状态，`executeDisabled` 控制禁用与气泡，非执行态在任务提示条下方渲染同文案 `a-alert` 警示条；禁用点击不跳转。③ 执行页内字段级只读（`disabledReasons`/`lockedEntryIds`）与分工保存校验不受影响。
 - **实现落点.** `sectionExecution.ts` 新增 `sectionBlockedReason`/`moduleOf`；`ExecutionTaskList.vue`（actions/模板 disabled/`sectionDisabledTitle`）；`UnifiedExecutionPage.vue`（`executeBlocked`/`executeDisabled`/`sectionBlockedTitle`/警示条/按钮）；i18n 双语 `mergedExecution.sectionBlocked*`。
 - **验证.** 无头 Chromium（0 pageerror）：technical PROJ-0012 待处理【执行】禁用[上游引用（车型配置）尚未审批通过]、PROJ-0058 禁用[无可编辑配置项]、PROJ-0014/0041 可用；reports PROJ-0041/0082 禁用[上游技术资料、测试记录未通过]；详情页【取消】【执行(禁用+title)】+同文案警示条；禁用强制点击 URL 不变。design-check 0/0/0、单测 30/30；vue-tsc/i18n/build 因并行会话正在重构 `TemplatesPage.vue`/`import.ts`（16:56-16:59 持续变动）暂不可整体通过，过滤该两文件后无错误。
+
+
+## 审批流程区块（任务填写模版 / 文档导出模版 / 证书管理）
+
+本次新增区块继承现有业务详情视觉系统，位于处理时间线上方，独立白色 / 主题表面容器；沿用 `--app-surface`、`--mt-ds-control-radius`、16px 内边距、标题字号 / 字重与标题底部分隔线，不引入新字体、品牌色、装饰阴影或营销动效。
+
+- 节点按流程顺序纵向排列，主头像40px，图标状态角标18px；头像、正文、右侧实际时间采用40px / 自适应 / 内容宽三列网格，列间距16px。连接线1px，已办实线、当前及后续虚线，不能穿过头像和文本。状态图标与状态文字同时呈现，成功 / 警示 / 危险 / 转交使用现有语义token。
+- 节点角色为执行人 / 审核人 / 抄送人，节点名用次级文字，时间使用表格数字；不显示未发生动作的时间。单人直接显示，多人会签 / 或签 / 抄送支持展开 / 收起，当前多人节点默认展开，其余默认收起。会签已办人与剩余人分开，剩一人显示姓名；转交保留原人记录。
+- 仅当存在历史审批轮次（总轮次数 > 1）时显示当前 / 历史分段按钮；只有当前一轮时隐藏整个 tab，直接显示当前流程。每轮独立分组，不把旧轮次节点混入当前轮次。草稿隐藏，审批中展示确定路径，驳回 / 撤回截断未到达节点。
+- 抄送已读数为文字按钮，打开人员详情弹窗，使用已读 / 未读页签。人员头像28px（节点展开）/ 32px（弹窗），姓名和状态可换行，已读时间靠右；使用真实数据，不用默认时间填空。
+- 通过 / 驳回 / 转交为弹窗办理，字段标签在上，错误在组件下，意见最多200字；加载骨架、失败重试、操作中禁用及可见键盘焦点均需覆盖。无业务快照时仅显示已存在的单审核事件，不装饰性补造流程。
+- 768px以下改为头像与正文两列，时间落到正文下方；人员列表允许换行，意见与文件名允许断行，区块不得横向溢出。静态阅读为主，不增加循环动画。

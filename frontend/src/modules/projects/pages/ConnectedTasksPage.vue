@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { regulationChoices } from '../../projects/data/regulationCatalog';
 import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -198,7 +199,7 @@ function fieldErrors(id:string) { return errors.value.filter(error=>error.path==
     <AppFormLayout v-if="mayConfigure"><a-form :model="{vehicle,configs}" layout="vertical"><a-form-item v-if="node.level==='MAIN'" required><template #label><AppFieldLabel :text="t('connected.vehicle')" /></template><a-input v-model="vehicle" :input-attrs="{'aria-label': t('connected.vehicle')}" /></a-form-item>
       <div v-for="(config,index) in configs" :key="index" class="configuration-row">
         <a-form-item v-if="node.level==='MAIN'" :label="t('connected.kind')"><a-select v-model="config.kind" :aria-label="t('connected.kind')" @change="config.templateVersionId=''"><a-option v-for="kind in kinds" :key="kind" :value="kind">{{ t(`connected.kinds.${kind}`) }}</a-option></a-select></a-form-item>
-        <a-form-item v-if="node.level==='SECTION'&&node.kind!=='VEHICLE'" :label="t('connected.regulationId')" required><a-input v-model="config.regulationId" :input-attrs="{'aria-label': t('connected.regulationId')}" @input="config.templateVersionId=''" /></a-form-item>
+        <a-form-item v-if="node.level==='SECTION'&&node.kind!=='VEHICLE'" :label="t('connected.regulationId')" required><a-select v-model="config.regulationId" allow-search :options="regulationChoices" :aria-label="t('connected.regulationId')" @change="config.templateVersionId=''" /></a-form-item>
         <a-form-item v-if="node.level==='SECTION'||config.kind==='VEHICLE'" :label="t('connected.templates')" required><a-select v-model="config.templateVersionId" :aria-label="t('connected.templates')"><a-option v-for="version in candidates(config).filter(row=>node!.level==='MAIN'||node!.kind!=='VEHICLE'||row.id===node!.templateVersionId)" :key="version.id" :value="version.id">{{ version.schema.name }} · {{ version.schema.revision }}</a-option></a-select></a-form-item>
         <a-form-item :label="t('connected.executor')" required><a-input v-model="config.executor" :input-attrs="{'aria-label': t('connected.executor')}" /></a-form-item><a-form-item :label="t('connected.reviewers')" required><a-input v-model="config.reviewer" :input-attrs="{'aria-label': t('connected.reviewers')}" /></a-form-item><a-button type="text" status="danger" @click="configs.splice(index,1)">{{ t('connected.remove') }}</a-button>
       </div><div class="toolbar"><a-button @click="addConfig">{{ t('connected.addTask') }}</a-button><a-button type="primary" :loading="busy" @click="configure">{{ t('connected.execute') }}</a-button></div>

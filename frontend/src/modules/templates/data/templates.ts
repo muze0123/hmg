@@ -1,9 +1,14 @@
-import { snapshotReferences } from '../../../shared/executionDependencies';
-import { regulationCatalog } from '../../projects/data/regulationCatalog';
+import { PENDING_EXECUTION_EXAMPLES, pendingCertificateTemplateId } from '../../task-execution/data/pendingExamples';
+import { createApprovalFlowExamples, approvalExampleEvents, approvalExampleNames } from '../../../shared/approvalFlowExamples';
+import type { ApprovalFlow } from '../../../shared/approvalFlow';
+import { REFERENCE_FIELDS, snapshotReferences } from '../../../shared/executionDependencies';
+import { fixtureRegulationScope, regulationCatalog } from '../../projects/data/regulationCatalog';
+import { MOCK_CURRENT_USER as demoActor } from '../../projects/data/projects';
 import { fixtureRegulationTemplateId } from './regulationMatching';
 import { ref, watch } from 'vue';
 
-const types = ['vehicle', 'technical', 'testing', 'report', 'certificate'];
+const types = ['vehicle', 'technical', 'testing', 'report', 'certificate'] as const;
+const localApproval = import.meta.env.VITE_HMG_API_ENABLED !== 'true' && import.meta.env.VITE_HMG_WORKFLOW_ENABLED !== 'true';
 const templateNames: Record<string, readonly string[]> = {
   "vehicle": [
     "乘用车基础配置填写模版",
@@ -97,21 +102,10 @@ export const TEMPLATE_COUNTRY_CODES: readonly string[] = [
 ];
 export const TEMPLATE_VEHICLE_TYPE_CODES = ['m1n1', 'n2n3', 'm2m3'] as const;
 /** 法规编号为业务原文，不进翻译字典。 */
-export const TEMPLATE_REGULATIONS = ['UN R155', 'UN R156', 'GB 44464-2024', 'ISO/SAE 21434', 'UNECE R100', 'GB/T 40429-2021'] as const;
-/**
- * 法规编号 → 适用区域 / 国家（2026-12-16 用户裁决）：编辑器选择法规后，
- * 适用区域、适用国家只显示该法规对应的区域与国家；未选法规时两者禁用置灰。
- * UN 法规按UNECE 缔约区域取欧洲（eu），GB/GT 为中国，ISO/SAE 21434 为全球通行取北美代表，
- * R100 为电动车安全法规取韩国。区域 code 与 TEMPLATE_REGION_CODES 一致。
- */
-export const REGULATION_REGION_COUNTRY_MAP: Record<string, { region: string; country: string }> = {
-  'UN R155': { region: 'europe', country: 'eu' },
-  'UN R156': { region: 'europe', country: 'eu' },
-  'GB 44464-2024': { region: 'asia', country: 'china' },
-  'ISO/SAE 21434': { region: 'northAmerica', country: 'usa' },
-  'UNECE R100': { region: 'asia', country: 'korea' },
-  'GB/T 40429-2021': { region: 'asia', country: 'china' },
-};
+export const TEMPLATE_REGULATIONS = regulationCatalog.map(row => row.code);
+export const REGULATION_REGION_COUNTRY_MAP = Object.fromEntries(
+  regulationCatalog.map(({ code, region, country }) => [code, { region, country }]),
+);
 /** 根据法规取区域；未知法规返回空（编辑器据此禁用区域/国家）。 */
 export function regulationRegionOf(law: string): string {
   return REGULATION_REGION_COUNTRY_MAP[law]?.region || '';
@@ -122,13 +116,14 @@ export function regulationCountryOf(law: string, region: string): string {
   return REGULATION_REGION_COUNTRY_MAP[law]?.country || '';
 }
 /** 与 user profile 的当前用户一致，用于导入 / 复制 / 编辑时写入创建人与更新人。 */
-export const MOCK_CURRENT_USER = '张三';
+export const MOCK_CURRENT_USER = demoActor.name;
 const PEOPLE = ['张三', '李四', '王五', '赵六'];
-/** 每个类型 7 条：覆盖 5 态，保留 2 条 completed 供分项执行抽屉引用，2 条 reviewing 覆盖两种审批视角。 */
+/** 每个类型 7 条：覆盖 5 态，保留 2 条 completed 供分项执行抽屉引用。 */
 const STATUS_CYCLE = ['submitting', 'reviewing', 'completed', 'rejected', 'withdrawn', 'reviewing', 'completed'] as const;
 
 export interface Entry { fieldIdentifier?: string; meaning?: string; unit?: string; applicability?: string; id: string; name: string; format: string; note: string; columns?: string[]; number?: string; tag?: string; partsCertificate?: string; vehicle?: string; technical?: string; testing?: string; report?: string }
 export interface TemplateRecord {
+  approvalFlow?: ApprovalFlow;
   disabled?: boolean;
   referenceSnapshots?: Partial<Record<'refVehicle' | 'refTechnical' | 'refTesting' | 'refReport', TemplateRecord>>;
   // 使用记录视图派生字段
@@ -210,20 +205,6 @@ function fixtureEvents(status: string, day: string, creator: string, updater: st
 }
 
 /**
- * 审批中演示行的身份分配（2026-12-17 用户裁决）：10 条 reviewing 按序循环三种身份，
- * 使「任务填写模版」列表可例举——① 当前用户=提交人（详情/撤回）② 当前用户=审批人（详情/审批）
- * ③ 提交人=审批人=当前用户（详情/撤回/审批）。当前用户口径 = 本模块 MOCK_CURRENT_USER（张三）。
- */
-function reviewIdentity(index: number, n: number): { submitter: string; reviewer: string } {
-  const others = PEOPLE.filter(person => person !== MOCK_CURRENT_USER); // 非当前用户候选（李四/王五/赵六）
-  const other = others[index % others.length]!;
-  const slot = (index * 2 + (n === 1 ? 0 : 1)) % 3;
-  if (slot === 0) return { submitter: MOCK_CURRENT_USER, reviewer: other }; // 仅提交人 → 详情/撤回
-  if (slot === 1) return { submitter: other, reviewer: MOCK_CURRENT_USER }; // 仅审批人 → 详情/审批
-  return { submitter: MOCK_CURRENT_USER, reviewer: MOCK_CURRENT_USER }; // 两者同一人 → 详情/撤回/审批
-}
-
-/**
  * 模块级 typed mock，接入 API 前由前端持有。
  * 记录存枚举 code（状态 / 类型 / 区域 / 国家 / 车辆类型），展示文案由页面层翻译；
  * 编号、名称、描述、版本号、人名与日期为业务原文。
@@ -279,10 +260,9 @@ export const templateRecords = ref<TemplateRecord[]>(types.flatMap((type, index)
       created: `2025-11-${day}`,
       updatedBy: PEOPLE[(n + 1) % PEOPLE.length]!,
       updated: `2025-12-${day}`,
-      // 提交人 / 审批人为业务原文；审批中行按身份决定操作列（提交人专属撤回、审批人专属审批、同一人三键）。
-      // 10 条 reviewing（5 类型 × n=1/5）按序循环三种身份，确保列表能例举出全部三种操作列。
-      ...(STATUS_CYCLE[n] === 'reviewing' ? reviewIdentity(index, n) : { submitter: n === 1 ? '李四' : MOCK_CURRENT_USER }),
-      events: fixtureEvents(STATUS_CYCLE[n]!, day, PEOPLE[n % PEOPLE.length]!, PEOPLE[(n + 1) % PEOPLE.length]!, n === 1 ? '李四' : MOCK_CURRENT_USER),
+      submitter: n === 5 ? '李四' : MOCK_CURRENT_USER,
+      reviewer: MOCK_CURRENT_USER,
+      events: fixtureEvents(STATUS_CYCLE[n]!, day, PEOPLE[n % PEOPLE.length]!, MOCK_CURRENT_USER, n === 5 ? '李四' : MOCK_CURRENT_USER),
       entries: type === 'vehicle' ? [
         { id: `vehicle-${n}-model`, number: '01', name: '销售版本', format: 'text', note: '', tag: 'TAG-SALES' },
         { id: `vehicle-${n}-market`, number: '02', name: '销售区域', format: 'text', note: '', tag: 'TAG-SALES' },
@@ -312,8 +292,7 @@ export const templateRecords = ref<TemplateRecord[]>(types.flatMap((type, index)
     };
   })));
 
-// 2026-12-18 审批中示例补齐：每类模版额外生成一条「提交人=审批人=当前用户」记录，
-// 与既有 n=2（仅提交人）、n=6（仅审批人）共同保证任务填写模版列表能例举出三种操作列。
+// 保留既有模版编号，每类提供一条可由王建国撤回或审批的记录。
 for (const [index, type] of types.entries()) {
   const base = templateRecords.value.find(row => row.type === type && row.id === `TPL-${index + 1}-2`);
   if (!base) continue;
@@ -322,6 +301,7 @@ for (const [index, type] of types.entries()) {
   both.name = `${both.name} · 双身份审批示例`;
   both.submitter = MOCK_CURRENT_USER;
   both.reviewer = MOCK_CURRENT_USER;
+  both.events = fixtureEvents('reviewing', '24', both.createdBy, MOCK_CURRENT_USER, MOCK_CURRENT_USER);
   both.history = [];
   both.baseVersion = '';
   both.version = 'V1.0.0';
@@ -371,6 +351,63 @@ for (const law of regulationCatalog) {
   }
 }
 
+const completedExampleLaws = ['GB-2024-001', 'EU-2023-011', 'EU-2024-002'] as const;
+const completedExampleTopics = ['基础参数', '量产验证', '配置变更', '产品准入', '年度核查', '一致性检查', '型式验证', '技术评审', '合规复核', '项目归档'] as const;
+const exampleTypeLabels = { vehicle: '车型配置', technical: '技术资料', testing: '测试记录', report: '报告', certificate: '证书' } as const;
+
+const completedExampleId = (type: string, day: string) => `TPL-COMPLETED-${type}-${day}`;
+
+export const completedFilingExamples = localApproval ? types.flatMap(type =>
+  completedExampleTopics.map((topic, index): TemplateRecord => {
+    const law = completedExampleLaws[index % completedExampleLaws.length]!;
+    const sourceId = type === 'vehicle' ? 'TPL-1-3' : fixtureRegulationTemplateId(type, law);
+    const source = templateRecords.value.find(row => row.id === sourceId)!;
+    const record = JSON.parse(JSON.stringify(source)) as TemplateRecord;
+    const day = String(index + 1).padStart(2, '0');
+    record.id = completedExampleId(type, day);
+    record.name = `${topic}${exampleTypeLabels[type]}填写模版`;
+    record.version = 'V1.0.0';
+    record.baseVersion = '';
+    record.history = [];
+    record.created = `2025-11-${day}`;
+    record.updated = `2025-12-${day}`;
+    record.createdBy = record.updatedBy = record.submitter = record.reviewer = MOCK_CURRENT_USER;
+    record.events = fixtureEvents('completed', day, MOCK_CURRENT_USER, MOCK_CURRENT_USER, MOCK_CURRENT_USER);
+    record.entries = record.entries.map((entry, fieldIndex) => ({
+      ...entry, id: `${record.id}-field-${fieldIndex + 1}`, fieldIdentifier: entry.fieldIdentifier ?? entry.id,
+    }));
+    // Keep each topic’s upstream execution dependencies on the corresponding example versions.
+    for (const reference of REFERENCE_FIELDS) {
+      if (!record[reference]) continue;
+      const upstream = templateRecords.value.find(row => row.id === record[reference])!;
+      record[reference] = completedExampleId(upstream.type, day);
+      const key = REF_TO_FIELD_KEY[reference] as 'vehicle' | 'technical' | 'testing' | 'report';
+      for (const entry of record.entries) {
+        if (!entry[key]) continue;
+        const index = upstream.entries.findIndex(field => field.id === entry[key]);
+        if (index >= 0) entry[key] = `${record[reference]}-field-${index + 1}`;
+      }
+    }
+    return record;
+  }),
+) : [];
+templateRecords.value.push(...completedFilingExamples);
+
+// Explicit local acceptance records; connected datasets are supplied by the service.
+if(import.meta.env.VITE_HMG_API_ENABLED !== 'true' && import.meta.env.VITE_HMG_WORKFLOW_ENABLED !== 'true') {
+ for(const type of types) {
+  const source=templateRecords.value.find(row=>row.type===type && row.status==='completed')!;
+  const prefix=({vehicle:'车型配置',technical:'技术资料',testing:'测试记录',report:'报告',certificate:'证书'} as Record<string,string>)[type];
+  createApprovalFlowExamples({ id: demoActor.accountId, name: demoActor.name }).forEach((example,index)=>{
+   const row=JSON.parse(JSON.stringify(source)) as TemplateRecord;
+   row.id=`TPL-FLOW-${type}-${example.key}`;row.name=`${prefix}${approvalExampleNames[index]}模版`;
+   row.history=[];row.approvalFlow=structuredClone(example.flow);row.events=approvalExampleEvents(example.flow);
+   row.status=example.status==='active'?'reviewing':example.status==='approved'?'completed':example.status;
+   row.submitter=MOCK_CURRENT_USER;row.reviewer=MOCK_CURRENT_USER;row.created=example.flow.rounds[0]!.submittedAt;row.updated=example.flow.rounds.at(-1)!.endedAt??example.flow.rounds.at(-1)!.submittedAt;
+   templateRecords.value.push(row);
+  });
+ }
+}
 try {
   const saved = JSON.parse(localStorage.getItem('hmg-template-governance-v1') || 'null');
   if (Array.isArray(saved)) for (const row of saved) {
@@ -380,21 +417,20 @@ try {
     else templateRecords.value.push(row);
   }
 } catch { /* Existing records remain readable when browser storage is unavailable. */ }
-// 演示身份规范化须在 localStorage 恢复之后执行，避免旧缓存覆盖三种审批中示例的提交人 / 审批人字段。
-for (const row of templateRecords.value) {
-  if (row.status !== 'reviewing') continue;
-  const matched = /^TPL-(\d+)-(\d+)$/.exec(row.id);
-  if (!matched) continue;
-  const index = Number(matched[1]) - 1;
-  const n = Number(matched[2]);
-  if (n === 8) { row.submitter = MOCK_CURRENT_USER; row.reviewer = MOCK_CURRENT_USER; continue; }
-  if (n !== 2 && n !== 6) continue;
-  // id 后缀 = 生成序号 n+1，reviewIdentity 接收生成序号，故回退 1。
-  const identity = reviewIdentity(index, n - 1);
-  row.submitter = identity.submitter;
-  row.reviewer = identity.reviewer;
-}
 try { const deleted = JSON.parse(localStorage.getItem('hmg-template-deleted-v1') || '[]'); if (Array.isArray(deleted)) templateRecords.value = templateRecords.value.filter(row => !deleted.includes(row.id)); } catch { /* Ignore invalid tombstone data. */ }
+// These pending certificate examples retain both upstream bindings while leaving their description writable.
+for (const law of new Set(PENDING_EXECUTION_EXAMPLES.filter(row=>row.module==='certificates').map(row=>fixtureRegulationScope(row.project).regulations[0]!))) {
+  const id = pendingCertificateTemplateId(law);
+  if (templateRecords.value.some(row=>row.id===id)) continue;
+  const base = templateRecords.value.find(row=>row.id===fixtureRegulationTemplateId('certificate',law));
+  if (!base) continue;
+  const template: TemplateRecord = JSON.parse(JSON.stringify(base));
+  template.id = id; template.name = `${law} · 证书说明填写模板`; template.history = []; template.events = [];
+  template.entries = template.entries.map((entry,index)=>({...entry,id:`${id}-field-${index+1}`}));
+  const description=template.entries.at(-1);
+  if (description) { delete description.technical; delete description.testing; delete description.report; delete description.vehicle; }
+  templateRecords.value.push(template);
+}
 // Freeze the existing approved dataset before any new version can alter a reference.
 for (const row of templateRecords.value) {
   if (row.status !== 'completed' || row.referenceSnapshots) continue;

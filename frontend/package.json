@@ -11,7 +11,7 @@
     "typecheck": "vue-tsc --noEmit",
     "test:section-execution": "node scripts/section-execution.browser.mjs",
     "test:legal-states": "node scripts/legal-execution-states.browser.mjs",
-    "verify": "vue-tsc --noEmit && node scripts/i18n.mjs check && node scripts/design-check.mjs && node --test scripts/design.test.mjs scripts/task-lifecycle.test.mjs scripts/configuration-progress.test.mjs scripts/regulation-scope.test.mjs scripts/execution-dependencies.test.mjs scripts/detail-actions.test.mjs",
+    "verify": "vue-tsc --noEmit && node scripts/i18n.mjs check && node scripts/design-check.mjs && node --test scripts/design.test.mjs scripts/task-lifecycle.test.mjs scripts/configuration-progress.test.mjs scripts/regulation-scope.test.mjs scripts/execution-dependencies.test.mjs scripts/detail-actions.test.mjs scripts/approval-flow.test.mjs",
     "i18n:extract": "node scripts/i18n.mjs extract",
     "i18n:check": "node scripts/i18n.mjs check",
     "i18n:cjk": "node scripts/i18n.mjs cjk",
@@ -23,7 +23,8 @@
     "design:context": "node scripts/design-context.mjs",
     "design:browser": "node scripts/design-browser.mjs",
     "design:sync": "node scripts/design-sync.mjs",
-    "check": "pnpm verify && pnpm build && pnpm design:browser"
+    "check": "pnpm verify && pnpm build && pnpm design:browser",
+    "test:approval-flow": "node scripts/approval-flow.browser.mjs"
   },
   "dependencies": {
     "@arco-design/web-vue": "2.58.0",

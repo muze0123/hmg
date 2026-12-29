@@ -42,11 +42,12 @@ public class ExportTemplateService {
  private final ObjectMapper json;
  private final ExportWordRenderer renderer;
  private final Environment environment;
+ private final ApprovalFlowService approvalFlows;
 
  public ExportTemplateService(JdbcTemplate jdbc, TemplateService versions, TaskService tasks,
-                              ObjectMapper json, ExportWordRenderer renderer, Environment environment) {
+                              ObjectMapper json, ExportWordRenderer renderer, Environment environment, ApprovalFlowService approvalFlows) {
   this.jdbc = jdbc; this.versions = versions; this.tasks = tasks;
-  this.json = json; this.renderer = renderer; this.environment = environment;
+  this.json = json; this.renderer = renderer; this.environment = environment; this.approvalFlows = approvalFlows;
  }
 
  private Template metadata(ResultSet row, Actor actor) throws SQLException {
@@ -146,7 +147,7 @@ public class ExportTemplateService {
   }
 
   Status status = submit ? Status.REVIEWING : Status.DRAFT;
-  if (submit || reviewer != null) TaskTree.require(reviewer != null && reviewers(actor).contains(reviewer), "Select an eligible reviewer");
+  if ((!approvalFlows.configured() && submit) || reviewer != null) TaskTree.require(reviewer != null && reviewers(actor).contains(reviewer), "Select an eligible reviewer");
   if (submit) {
    TaskTree.require(document != null, "A validated Word document is required for submission");
   }
@@ -166,6 +167,16 @@ public class ExportTemplateService {
      name, nameKey, versionId, fileName, document, status.name(), reviewer, actor.user(), now, history, recordId, actor.tenant());
    }
   } catch (DuplicateKeyException error) { throw new BusinessException("EXPORT_TEMPLATE_DUPLICATE_NAME"); }
+  if (submit && approvalFlows.configured()) {
+   var context = json.createObjectNode();
+   context.set("formData", json.createObjectNode().put("name", name).put("kind", version.schema().kind().name())
+    .put("regulation", version.schema().regulationId()).put("versionName", version.schema().name())
+    .put("revision", version.schema().revision()).put("fileName", fileName).put("status", "REVIEWING"));
+   // A retry of the same transaction reuses the remote idempotency key. A new
+   // successful save is a new round and freezes the latest enabled definition.
+   approvalFlows.submit("document-export-template", recordId,
+    "save-" + recordId + "-" + (existing == null ? 0 : existing.view().history().size()), context, actor);
+  }
   return load(recordId, actor, false).view();
  }
 
@@ -173,6 +184,8 @@ public class ExportTemplateService {
  public Template transition(String id, String action, String opinion, Actor actor) {
   authorizeWrite();
   var view = load(id, actor, true).view();
+  if (approvalFlows.bound("document-export-template", id, actor))
+   conflict("This template is bound to OpenData; use its active workflow task");
   if (view.status() != Status.REVIEWING) conflict("The template is no longer under review");
   if (action == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "An approval action is required");
   Status status = switch (action) {

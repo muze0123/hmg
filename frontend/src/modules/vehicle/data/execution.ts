@@ -1,3 +1,4 @@
+import { isPendingVehicleExample } from '../../task-execution/data/pendingExamples';
 import { appendReview, executionTransaction, snapshotReferences, pendingDependencies, requireDependencies, requireWritablePrevious, startExecutionRound, invalidateDependents, registerDependencyProvider, type DependencyRecord } from '../../../shared/executionDependencies';
 import { childLocked, requireTaskAvailable } from '../../projects/data/suspension';
 import { projects, MOCK_CURRENT_USER, syncProjectApproval, type Project, type SubTask, type TaskHistoryEvent } from '../../projects/data/projects';
@@ -18,7 +19,7 @@ export function createVehicleTask(project: Project, child: SubTask, template: Te
   const snapshot = snapshotReferences(template, templateRecords.value);
   const record: Vehicle = {
     id: `${project.id}-vehicle`, projectId: project.id, name: project.name, priority: project.priority,
-    status: child.status, sectionExecutionSubmitted: !['pending', 'submitting'].includes(child.status), createdAt: project.createdAt, start: project.updatedAt.slice(0, 10), end: child.target,
+    status: child.status, sectionExecutionSubmitted: isPendingVehicleExample(project.id) || !['pending', 'submitting'].includes(child.status), createdAt: project.createdAt, start: project.updatedAt.slice(0, 10), end: child.target,
     actual: '', brand: project.brand, series: project.series, model: project.model,
     region: snapshot.region, country: snapshot.country, type: snapshot.vehicleType,
     template: snapshot.id, version: snapshot.version, templateSnapshot: snapshot,
@@ -108,7 +109,7 @@ export function syncConfiguredVehicles() {
       if (entry.format === 'rich') entry.values = [`**${project.model}** 车辆配置已按产品参数表核对。`];
     }
     if (record.assignments) for (const group of record.assignments) {
-      group.owner = record.sectionExecutionSubmitted ? group.tag === 'TAG-PROJECT' ? '李四' : child.executor : '';
+      group.owner = record.sectionExecutionSubmitted ? isPendingVehicleExample(project.id) ? child.executor : group.tag === 'TAG-PROJECT' ? '李四' : child.executor : '';
       if (child.status === 'active' && group.tag === 'TAG-PROJECT') group.status = 'submitted';
     }
     try { saveVehicle(record); } catch { vehicleRecords.value.unshift(record); }

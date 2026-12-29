@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { regulationChoices } from '../../projects/data/regulationCatalog';
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { IconFilter, IconMore, IconPlus, IconQuestionCircle, IconRefresh, IconSearch, IconSettings } from '@arco-design/web-vue/es/icon';
 import { Message } from '@arco-design/web-vue';
@@ -33,7 +34,7 @@ const activeTab = computed(() => route.name === 'template-field-catalog' ? 'fiel
 function selectTab(key: string | number) {
   void router.push({ name: key === 'fields' ? 'template-field-catalog' : 'export-templates' });
 }
-const connected = import.meta.env.VITE_HMG_API_ENABLED === 'true';
+const connected = (import.meta.env.VITE_HMG_API_ENABLED === 'true' || import.meta.env.VITE_HMG_WORKFLOW_ENABLED === 'true');
 const failed = ref(false);
 const loading = ref(false);
 async function load() {
@@ -86,8 +87,8 @@ const filingOptions = computed(() => Array.from(new Map(scoped.value
   .map(record => [record.versionKey, {
     value: record.versionKey, label: `${record.versionName} · ${record.revision}`, name: record.versionName, revision: record.revision,
   }])).values()));
-function values(key: 'regulation' | 'createdBy' | 'updatedBy', rows = records.value) {
-  return [...new Set(rows.flatMap(record => record[key] ? [record[key]] : []))].sort();
+function values(key: 'createdBy' | 'updatedBy') {
+  return [...new Set(records.value.flatMap(record => record[key] ? [record[key]] : []))].sort();
 }
 
 function dateWithin(date: string | null, range?: string[]) {
@@ -269,7 +270,7 @@ async function confirmAction() {
               </a-select>
               <a-range-picker v-else-if="key === 'createdAt' || key === 'updatedAt'" v-model="filters[key]"
                 class="app-filter-control" :aria-label="label(key)" allow-clear />
-              <a-select v-else v-model="filters[key]" :options="values(key, key === 'regulation' ? scoped : records)"
+              <a-select v-else v-model="filters[key]" :options="key === 'regulation' ? regulationChoices : values(key)"
                 class="app-filter-control" :aria-label="label(key)" :placeholder="t('templates.all')" allow-search allow-clear />
             </div>
             <div class="app-filter-actions">

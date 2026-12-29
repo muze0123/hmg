@@ -1,8 +1,9 @@
+import { createApprovalFlowExamples, updateExampleApprover, approvalExampleEvents, approvalExampleNames } from '../../../shared/approvalFlowExamples';
 import { computed, ref, toRaw, watch } from 'vue';
 import { currentApiUser, request, requestFile, type Kind } from '../../../shared/api/hmg';
 import type { ExportTemplateDocument, ExportTemplateEvent, ExportTemplateStatus } from './exportTemplateDocs';
 import { MOCK_CURRENT_USER } from '../../projects/data/projects';
-import { templateRecords } from './templates';
+import { completedFilingExamples, templateRecords } from './templates';
 import { fixtureRegulationTemplateId } from './regulationMatching';
 import { readLocalExportTemplateChanges, saveLocalExportTemplateChange } from './localExportTemplateStorage';
 
@@ -14,9 +15,9 @@ export interface ExportTemplateDraft extends Omit<ExportTemplateDocument, 'versi
   preset?: boolean;
 }
 
-export const exportTemplatesConnected = import.meta.env.VITE_HMG_API_ENABLED === 'true';
+export const exportTemplatesConnected = (import.meta.env.VITE_HMG_API_ENABLED === 'true' || import.meta.env.VITE_HMG_WORKFLOW_ENABLED === 'true');
 const localAccount = MOCK_CURRENT_USER.name;
-const localReviewers = ['李伟', '王芳', '赵磊'];
+const localReviewers = [localAccount, '李伟', '王芳', '赵磊'];
 export const exportTemplateActor = computed(() => exportTemplatesConnected ? currentApiUser.value : MOCK_CURRENT_USER.name);
 export type ExportTemplateAction = 'withdraw' | 'approve' | 'reject' | 'delete';
 
@@ -30,24 +31,34 @@ export function fromExportTemplateDocument(record: ExportTemplateDocument): Expo
 }
 
 const presetSources = [
-  ['VEHICLE', 'TPL-1-1', '车型基础配置参数表', 'DRAFT', localAccount, null],
-  ['TECHNICAL', 'TPL-2-3', '车辆技术参数表', 'COMPLETED', localAccount, '李伟'],
-  ['TESTING', 'TPL-3-3', '测试记录导出模版', 'REVIEWING', localAccount, '王芳'],
-  ['REPORT', 'TPL-4-4', '检测报告导出模版', 'REVIEWING', '王芳', localAccount],
-  // 2026-12-17 终版裁决：提交人=审批人=当前用户 → 详情/撤回/审批三键同显。
-  ['TECHNICAL', 'TPL-2-3', '整车技术参数归档导出模版', 'REVIEWING', localAccount, localAccount],
-  ['CERTIFICATE', 'TPL-5-5', '零部件证书归档模版', 'REJECTED', localAccount, '李伟'],
-  ['VEHICLE', 'TPL-1-1', '乘用车配置汇总表', 'WITHDRAWN', localAccount, '赵磊'],
-  ['CERTIFICATE', fixtureRegulationTemplateId('certificate', 'GB-2024-001'), '证书任务认证范围导出模版', 'COMPLETED', localAccount, '李伟'],
-  ['VEHICLE', 'TPL-1-3', '乘用车量产配置参数导出模版', 'COMPLETED', localAccount, '李伟'],
-  ['VEHICLE', 'TPL-1-7', '乘用车变更配置参数导出模版', 'COMPLETED', localAccount, '王芳'],
-  ['VEHICLE', 'TPL-1-3', '车型配置归档汇总导出模版', 'COMPLETED', localAccount, '赵磊'],
-] as const satisfies readonly (readonly [Kind, string, string, ExportTemplateStatus, string, string | null])[];
+  ['VEHICLE', 'TPL-1-1', '车型基础配置参数表', 'DRAFT', localAccount],
+  ['TECHNICAL', 'TPL-2-3', '车辆技术参数表', 'COMPLETED', localAccount],
+  ['TESTING', 'TPL-3-3', '测试记录导出模版', 'REVIEWING', localAccount],
+  ['REPORT', 'TPL-4-3', '检测报告导出模版', 'REVIEWING', '王芳'],
+  ['TECHNICAL', 'TPL-2-3', '整车技术参数归档导出模版', 'REVIEWING', localAccount],
+  ['CERTIFICATE', 'TPL-5-5', '零部件证书归档模版', 'REJECTED', localAccount],
+  ['VEHICLE', 'TPL-1-1', '乘用车配置汇总表', 'WITHDRAWN', localAccount],
+  ['CERTIFICATE', fixtureRegulationTemplateId('certificate', 'GB-2024-001'), '证书任务认证范围导出模版', 'COMPLETED', localAccount],
+  ['VEHICLE', 'TPL-1-3', '乘用车量产配置参数导出模版', 'COMPLETED', localAccount],
+  ['VEHICLE', 'TPL-1-7', '乘用车变更配置参数导出模版', 'COMPLETED', localAccount],
+  ['VEHICLE', 'TPL-1-3', '车型配置归档汇总导出模版', 'COMPLETED', localAccount],
+] as const satisfies readonly (readonly [Kind, string, string, ExportTemplateStatus, string])[];
 
-const presets = presetSources.flatMap<ExportTemplateDraft>(([kind, id, name, status, createdBy, reviewer], index) => {
-  const version = templateRecords.value.find(record => record.id === id);
+const presetInputs = [
+  ...presetSources.map(([kind, templateId, name, status, createdBy], index) => ({
+    id: `preset-${index + 1}`, kind, name, status, createdBy,
+    version: templateRecords.value.find(record => record.id === templateId),
+  })),
+  ...completedFilingExamples.map(version => ({
+    id: `EXPORT-${version.id}`, kind: version.type.toUpperCase() as Kind,
+    name: version.name.replace(/填写模版$/, '导出模版'),
+    status: 'COMPLETED' as const, createdBy: localAccount, version,
+  })),
+];
+const presets = presetInputs.flatMap<ExportTemplateDraft>(({ id, kind, name, status, createdBy, version }, index) => {
+  const reviewer = localAccount;
   if (!version) return [];
-  const field = version.entries.find(entry => kind === 'TECHNICAL' && entry.id.endsWith('-mass'))
+  const field = version.entries.find(entry => kind === 'TECHNICAL' && (entry.fieldIdentifier ?? entry.id).endsWith('-mass'))
     ?? version.entries.find(entry => entry.format === 'text' || entry.format === 'number');
   if (!field) return [];
   const createdAt = new Date(Date.UTC(2026, 10, 21 + index, 2)).toISOString();
@@ -61,7 +72,7 @@ const presets = presetSources.flatMap<ExportTemplateDraft>(([kind, id, name, sta
     if (status !== 'REVIEWING') history.push({ action: statusEvent[status], actor: updatedBy, time: updatedAt, opinion });
   }
   return [{
-    id: `preset-${index + 1}`,
+    id,
     kind,
     name,
     status,
@@ -83,6 +94,11 @@ const presets = presetSources.flatMap<ExportTemplateDraft>(([kind, id, name, sta
   }];
 });
 
+if(!exportTemplatesConnected && import.meta.env.VITE_HMG_WORKFLOW_ENABLED !== 'true') {
+ const source=presets.find(row=>row.kind==='VEHICLE' && row.status==='COMPLETED')!;
+ createApprovalFlowExamples({ id: MOCK_CURRENT_USER.accountId, name: MOCK_CURRENT_USER.name }).forEach((example,index)=>presets.push({...source,id:`EXPORT-FLOW-${example.key}`,name:`文档导出${approvalExampleNames[index]}模版`,approvalFlow:structuredClone(example.flow),status:example.status==='active'?'REVIEWING':example.status==='approved'?'COMPLETED':example.status.toUpperCase() as ExportTemplateDraft['status'],submitter:localAccount,reviewer:localAccount,history:approvalExampleEvents(example.flow),createdAt:example.flow.rounds[0]!.submittedAt,updatedAt:example.flow.rounds.at(-1)!.endedAt??example.flow.rounds.at(-1)!.submittedAt}));
+}
+
 export const exportTemplateDrafts = ref<ExportTemplateDraft[]>(exportTemplatesConnected ? [] : presets);
 
 if (exportTemplatesConnected) {
@@ -92,6 +108,19 @@ if (exportTemplatesConnected) {
 export async function loadExportTemplates() {
   if (!exportTemplatesConnected) {
     const changes = new Map((await readLocalExportTemplateChanges()).map(({ id, draft }) => [id, draft]));
+    if (!localStorage.getItem('hmg-export-reviewer-migration-v1')) {
+      const presetIds = new Set(presets.map(row => row.id));
+      for (const [id, draft] of changes) {
+        if (!draft || !presetIds.has(id)) continue;
+        draft.reviewer = localAccount;
+        if (draft.id.startsWith('EXPORT-FLOW-')) draft.submitter = localAccount;
+        if (updateExampleApprover(draft.approvalFlow, { id: MOCK_CURRENT_USER.accountId, name: localAccount })) {
+          draft.history = approvalExampleEvents(draft.approvalFlow!);
+        }
+        await saveLocalExportTemplateChange(id, draft);
+      }
+      localStorage.setItem('hmg-export-reviewer-migration-v1', '1');
+    }
     exportTemplateDrafts.value = [
       ...presets.filter(record => !changes.has(record.id)),
       ...Array.from(changes.values()).filter((record): record is ExportTemplateDraft => record !== null),
@@ -201,7 +230,7 @@ export async function copyExportTemplate(source: ExportTemplateDraft) {
   }
   const actor = exportTemplateActor.value;
   const now = new Date().toISOString();
-  const copied: ExportTemplateDraft = { ...toRaw(source), id: crypto.randomUUID(), name: `${Array.from(source.name).slice(0,95).join('')}（副本${Date.now()}）`, status: 'DRAFT', submitter: actor, createdBy: actor, updatedBy: actor, createdAt: now, updatedAt: now, opinion: null, history: [{action:'draft',actor,time:now}] };
+  const copied: ExportTemplateDraft = { ...toRaw(source), approvalFlow: undefined, id: crypto.randomUUID(), name: `${Array.from(source.name).slice(0,95).join('')}（副本${Date.now()}）`, status: 'DRAFT', submitter: actor, createdBy: actor, updatedBy: actor, createdAt: now, updatedAt: now, opinion: null, history: [{action:'draft',actor,time:now}] };
   await upsertExportTemplate(copied);
   return copied;
 }

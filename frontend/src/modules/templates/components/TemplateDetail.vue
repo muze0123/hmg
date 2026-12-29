@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import type { ApprovalBinding } from '../../../shared/approvalBridge';
+import ApprovalFlow from '../../../shared/components/ApprovalFlow.vue';
+import { MOCK_CURRENT_USER } from '../data/templates';
 import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
 import TemplateProcessingTimeline from './TemplateProcessingTimeline.vue';
 import { computed, ref } from 'vue';
@@ -10,6 +13,7 @@ import AppDetailList from '../../../design/components/AppDetailList.vue';
 import { tagRecords } from '../../tags/data/tags';
 import { TEMPLATE_REFERENCE_KEYS, REF_TO_FIELD_KEY, type TemplateRecord, type Entry } from '../data/templates';
 const props = defineProps<{ record: TemplateRecord; records: TemplateRecord[] }>();
+const emit = defineEmits<{workflowChange:[binding:ApprovalBinding];localFlowChange:[flow:import('../../../shared/approvalFlow').ApprovalFlow]}>();
 const { t, te, locale } = useI18n();
 const checked = ref<string[]>([]); const exporting = ref(false);
 const fields = computed(() => ['name','type', ...(props.record.type === 'technical' ? ['regulationType'] : []), ...(props.record.type !== 'vehicle' ? ['regulation'] : []), 'region','country','vehicleType','version','baseVersion', ...(TEMPLATE_REFERENCE_KEYS[props.record.type] || []), 'description','versionNote','status','createdBy','created','updatedBy','updated']);
@@ -82,6 +86,7 @@ async function exportVersions() {
    <div v-if="checked.length" class="selection-toolbar"><a-button type="text" :loading="exporting" @click="exportVersions"><template #icon><IconDownload /></template>{{ t('templates.export') }}</a-button><span>{{ t('templateDetail.selected',{count:checked.length}) }}</span><a-button type="text" :disabled="exporting" @click="checked=[]">{{ t('templateDetail.clear') }}</a-button></div>
    <div class="table-scroll"><table><thead><tr><th><a-checkbox :model-value="checked.length === versions.length && !!versions.length" :indeterminate="!!checked.length && checked.length < versions.length" :aria-label="t('templateDetail.selectAll')" @change="v=>checked=v ? versions.map(keyOf) : []" /></th><th v-for="key in ['version','versionNote','updatedBy','updated']" :key="key">{{ label(key) }}</th></tr></thead><tbody><tr v-for="row in versions" :key="keyOf(row)"><td><a-checkbox :model-value="checked.includes(keyOf(row))" :aria-label="row.version" @change="v=>checked=v ? [...checked,keyOf(row)] : checked.filter(k=>k!==keyOf(row))" /></td><td>{{ row.version || '—' }}</td><td>{{ row.versionNote || '—' }}</td><td>{{ row.updatedBy }}</td><td>{{ row.updated }}</td></tr></tbody></table></div>
   </div>
+  <ApprovalFlow @local-change="emit('localFlowChange',$event)" @change="emit('workflowChange',$event)" actions-target="template-workflow-actions" form-code="task-fill-template" :object-id="record.id" :flow="record.approvalFlow" :events="events" :reviewer="record.reviewer" :submitter="record.submitter" :status="record.status" :current-user="MOCK_CURRENT_USER" />
   <div class="detail-block"><h2>{{ t('templateDetail.timeline') }}</h2><TemplateProcessingTimeline :events="events" :name="record.name" :reviewer="record.reviewer" /></div>
  </div>
 </template>

@@ -6,19 +6,11 @@ import { matchingRegulationTemplates } from '../../templates/data/regulationMatc
 import { vehicleRecords, saveVehicle } from '../../vehicle/data/vehicle';
 import { TAG_OWNER_OPTIONS } from '../../tags/data/tags';
 import { templateRecords } from '../../templates/data/templates';
-import { sectionRegulations } from './regulations';
 import { items, type Item, type SectionEntry } from './items';
 import { MOCK_CURRENT_USER, people, projects, syncProjectApproval } from '../../projects/data/projects';
-import { technicalTasks, syncTechnicalSections } from '../../technical/data/technical';
-import { reports } from '../../reports/data/reports';
-import { certificates } from '../../certificates/data/certificates';
+import { syncTechnicalSections } from '../../technical/data/technical';
 import { resetSectionVehicle, syncConfiguredVehicles } from '../../vehicle/data/execution';
 
-// Existing module records provide selectable regulation IDs until a regulation-library API exists.
-export function regulationOptions(): string[] {
-  return [...new Set([...items.flatMap(sectionRegulations), ...technicalTasks.map(row => row.regulation),
-    ...reports.map(row => row.regulation), ...certificates.value.map(row => row.regulation)])].filter(Boolean).sort();
-}
 export const taskCode = (type: Item['type']) => type === 'test' ? 'testing' : type;
 /** 账号 ID → 展示人名（时间线 nextActor 用人名体系，与 actor 一致）。 */
 const sectionAccounts = [MOCK_CURRENT_USER, { accountId: 'section-executor', name: people[0]! }, { accountId: 'section-reviewer', name: people[1]! }];

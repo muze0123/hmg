@@ -35,7 +35,8 @@ const OfficeExcel = asComponent(() => import('@vue-office/excel'));
 const TEXT_EXTENSIONS = new Set(['txt', 'json', 'md', 'csv', 'log', 'xml']);
 const name = computed(() => props.file?.name ?? props.row?.name ?? '');
 const kind = computed(() => previewKind(name.value));
-const unsupported = computed(() => kind.value === 'text' && !TEXT_EXTENSIONS.has(fileExtension(name.value)));
+const isImage = computed(() => ['png','jpg','jpeg','gif','webp','svg'].includes(fileExtension(name.value)));
+const unsupported = computed(() => !isImage.value && kind.value === 'text' && !TEXT_EXTENSIONS.has(fileExtension(name.value)));
 
 const src = ref('');
 const textContent = ref('');
@@ -104,6 +105,7 @@ onBeforeUnmount(() => { requestId += 1; revoke(); });
         <a-button type="text" @click="generate">{{ t('archive.retry') }}</a-button>
       </div>
       <div v-else-if="unsupported" class="preview-state">{{ t('archive.previewUnsupported') }}</div>
+      <img v-else-if="isImage && src" :src="src" :alt="name" style="max-width:100%;max-height:100%;object-fit:contain" />
       <pre v-else-if="kind === 'text' && src" class="preview-text">{{ textContent }}</pre>
       <div v-else-if="src" class="preview-frame">
         <component :is="OfficePdf" v-if="kind === 'pdf'" :src="src" @rendered="onRendered" @error="onError" />

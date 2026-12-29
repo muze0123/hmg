@@ -1,16 +1,18 @@
+import { PENDING_EXECUTION_EXAMPLES, pendingCertificateTemplateId } from '../modules/task-execution/data/pendingExamples';
 import { SUBMISSION_EXAMPLES } from '../modules/task-execution/data/submissionExamples';
 import { REPORT_MERGE_EXAMPLE_PROJECT, REPORT_MERGE_EXAMPLE_LAWS } from '../modules/task-execution/data/reportMergeExample';
 import { noteWorkspaceRevision, captureProjectExecution, captureSectionWorkspace, restoreSectionWorkspace, ensureSections, refreshProjections } from '../modules/task-execution/data/sectionExecution';
+import { updateExampleApprover, approvalExampleEvents } from '../shared/approvalFlowExamples';
 import { nextTick, ref, watch } from 'vue';
 import { initializeExecutionFixtures } from './executionBootstrap';
-import { projects, MOCK_CURRENT_USER, type Project } from '../modules/projects/data/projects';
+import { projects, MOCK_CURRENT_USER, PENDING_TASK_EXAMPLES, type Project } from '../modules/projects/data/projects';
 import { items, type Item } from '../modules/sections/data/items';
 import { sectionRegulations } from '../modules/sections/data/regulations';
 import { vehicleRecords } from '../modules/vehicle/data/vehicle';
 import { technicalTasks } from '../modules/technical/data/technical';
 import { executionRecords } from '../modules/task-execution/data/workspace';
 import { certificates } from '../modules/certificates/data/certificates';
-import { templateRecords } from '../modules/templates/data/templates';
+import { completedFilingExamples, templateRecords } from '../modules/templates/data/templates';
 import { tagRecords } from '../modules/tags/data/tags';
 import { libraryRecords } from '../modules/certificate-library/data/records';
 import { archiveProjects, deliverables } from '../modules/archive/data/archive';
@@ -27,6 +29,7 @@ let paused = true;
 let dirty = false;
 let running: Promise<void> | undefined;
 let initial: Record<string, unknown>;
+let approvalExamplesInstalled = false;
 function capture() { return Object.fromEntries(Object.entries(bindings).map(([key, binding]) => [key, binding.read()])); }
 // Repair only authored placeholder dimensions, preserving actual entered parameters.
 function repairDimensionExamples(value: unknown): void {
@@ -94,6 +97,12 @@ export async function flushWorkspace() {
   })();
   return running;
 }
+function filingTombstones(): string[] {
+  try {
+    const deleted = JSON.parse(localStorage.getItem('hmg-template-deleted-v1') || '[]');
+    return Array.isArray(deleted) ? deleted : [];
+  } catch { return []; }
+}
 export async function initializeLocalWorkspace() {
   initializeExecutionFixtures();
   repairDimensionExamples(capture());
@@ -119,6 +128,11 @@ export async function initializeLocalWorkspace() {
   bindArray('imports', () => center.importTasks, value => { center.importTasks = value as typeof center.importTasks; });
   bindArray('downloads', () => center.downloadTasks, value => { center.downloadTasks = value as typeof center.downloadTasks; });
   bindArray('messages', () => messages.records, value => { messages.records = value as typeof messages.records; });
+  bindings.approvalExamplesInstalled = {
+    read: () => approvalExamplesInstalled,
+    restore: value => { approvalExamplesInstalled = value === true; },
+  };
+  approvalExamplesInstalled = completedFilingExamples.length > 0;
   bindings.actor = { read: () => MOCK_CURRENT_USER, restore(value) { Object.assign(MOCK_CURRENT_USER, value); } };
   // Historical archive fixtures now have an explicit searchable main task, retaining original IDs.
   for (const archive of archiveProjects) if (!projects.value.some(task => task.id === archive.id)) {
@@ -146,12 +160,12 @@ export async function initializeLocalWorkspace() {
       for(const template of restored.templates as typeof templateRecords.value)repair(template);
       for(const key of ['technical','testing','reports','executionCertificates'])for(const row of restored[key] as typeof technicalTasks){repair(row.templateSnapshot);for(const field of row.entries){const schema=row.templateSnapshot?.entries.find(schema=>schema.id===field.id);if(schema)field.partsCertificate=schema.partsCertificate;}}
     }
-    const exampleProjects=new Set(['PROJ-0082',REPORT_MERGE_EXAMPLE_PROJECT,...SUBMISSION_EXAMPLES.map(row=>row.project)]);
+    const exampleProjects=new Set(['PROJ-0082',REPORT_MERGE_EXAMPLE_PROJECT,...SUBMISSION_EXAMPLES.map(row=>row.project),...PENDING_TASK_EXAMPLES.map(row=>row.id),...PENDING_EXECUTION_EXAMPLES.map(row=>row.project)]);
     const addedChildren=new Set<string>();
     const exampleKeys=['projects','sections','vehicles','technical','testing','reports','executionCertificates'] as const;
     for(const key of exampleKeys){const rows=restored[key] as {id:string;project?:string;projectId?:string}[];const authored=initial[key] as typeof rows;for(const row of authored.filter(row=>exampleProjects.has(row.id)||exampleProjects.has(row.project || row.projectId || '')))if(!rows.some(existing=>existing.id===row.id)){rows.push(row);if(['technical','testing','reports','executionCertificates'].includes(key))addedChildren.add(row.id);}}
     const exampleLaws=new Set(REPORT_MERGE_EXAMPLE_LAWS.map(row=>row.code));
-    for(const template of initial.templates as typeof templateRecords.value)if(exampleLaws.has(template.regulation) && !(restored.templates as typeof templateRecords.value).some(row=>row.id===template.id))(restored.templates as typeof templateRecords.value).push(template);
+    for(const template of initial.templates as typeof templateRecords.value)if((exampleLaws.has(template.regulation) || template.id===pendingCertificateTemplateId(template.regulation)) && !(restored.templates as typeof templateRecords.value).some(row=>row.id===template.id))(restored.templates as typeof templateRecords.value).push(template);
     if (restored.mergedExecution) {
       const merged=restored.mergedExecution as {data:Record<string,unknown>;snapshots:Record<string,unknown>};const authored=initial.mergedExecution as typeof merged;
       merged.snapshots ??={};for(const id of addedChildren)if(authored.snapshots[id])merged.snapshots[id]=authored.snapshots[id];
@@ -163,6 +177,36 @@ export async function initializeLocalWorkspace() {
       const exampleData=Object.fromEntries(Object.entries(authored.data).filter(([key])=>(restored.sections as Item[]).some(section=>exampleProjects.has(section.project) && key.endsWith(`:${section.id}`))));
       restored.mergedExecution={data:exampleData,snapshots:Object.fromEntries([...addedChildren].filter(id=>authored.snapshots[id]).map(id=>[id,authored.snapshots[id]]))};
     }
+    if (!restored.approvalExamplesInstalled && completedFilingExamples.length) {
+      const filings = restored.templates as typeof templateRecords.value;
+      const filingIds = new Set(filings.map(row => row.id));
+      const exampleIds = new Set(completedFilingExamples.map(row => row.id));
+      const deletedIds = new Set(filingTombstones());
+      for (const row of initial.templates as typeof templateRecords.value) {
+        if (exampleIds.has(row.id) && !filingIds.has(row.id) && !deletedIds.has(row.id)) filings.push(row);
+      }
+      for (const row of filings) {
+        if (/^(TPL-[1-5]-[1-8]$|TASK-LAW-|TPL-FLOW-)/.test(row.id)) {
+          if (row.submitter === '张三') row.submitter = MOCK_CURRENT_USER.name;
+          row.reviewer = MOCK_CURRENT_USER.name;
+          if (updateExampleApprover(row.approvalFlow, { id: MOCK_CURRENT_USER.accountId, name: MOCK_CURRENT_USER.name })) {
+            row.events = approvalExampleEvents(row.approvalFlow!);
+          }
+        }
+      }
+      for (const row of restored.certificateLibrary as typeof libraryRecords.value) {
+        if (/^(CL-00(?:0[1-9]|1[0-6])$|CERT-FLOW-)/.test(row.id)) {
+          row.reviewer = MOCK_CURRENT_USER.name;
+          if (row.id.startsWith('CERT-FLOW-')) row.submitter = MOCK_CURRENT_USER.name;
+          if (updateExampleApprover(row.approvalFlow, { id: MOCK_CURRENT_USER.accountId, name: MOCK_CURRENT_USER.name })) {
+            row.events = approvalExampleEvents(row.approvalFlow!).map((event, index) => ({
+              id: `${row.id}-event-${index}`, action: event.action, actor: event.actor, time: event.time, comment: event.opinion,
+            }));
+          }
+        }
+      }
+    }
+    restored.approvalExamplesInstalled = Boolean(restored.approvalExamplesInstalled || approvalExamplesInstalled);
     restore(restored);
     for(const module of ['technical','testing','reports','certificates'] as const){ensureSections(module);refreshProjections(module);}
     workspaceStatus.value = { pending: false, savedAt: saved.savedAt, revision: saved.revision, error: '' };

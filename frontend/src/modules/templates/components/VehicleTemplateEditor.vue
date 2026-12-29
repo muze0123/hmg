@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { regulationChoices } from '../../projects/data/regulationCatalog';
 import { computed, ref, toRaw, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { IconPlus, IconDelete, IconArrowUp, IconArrowDown, IconDown, IconDragDotVertical } from '@arco-design/web-vue/es/icon';
 import { Message } from '@arco-design/web-vue';
 import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
-import { TEMPLATE_REGULATIONS, TEMPLATE_REGION_CODES, TEMPLATE_VEHICLE_TYPE_CODES, regulationRegionOf, regulationCountryOf, TEMPLATE_REFERENCE_KEYS, REF_TO_FIELD_KEY, FIELD_TO_REF_KEY, REF_KEY_TO_TYPE, type TemplateRecord, type Entry } from '../data/templates';
+import { TEMPLATE_REGION_CODES, TEMPLATE_VEHICLE_TYPE_CODES, regulationRegionOf, regulationCountryOf, TEMPLATE_REFERENCE_KEYS, REF_TO_FIELD_KEY, FIELD_TO_REF_KEY, REF_KEY_TO_TYPE, type TemplateRecord, type Entry } from '../data/templates';
 import { tagRecords } from '../../tags/data/tags';
 import { regionCountries } from '../data/countries';
 const props = defineProps<{ record: TemplateRecord; history: TemplateRecord[] }>();
@@ -91,6 +92,7 @@ function onRegulationChange(value: unknown) {
   // 同步赋值：国家直接写法规映射值（区域 change 的清空逻辑见 onRegionChange，两者不冲突）。
   (props.record as unknown as Record<string, unknown>).country = country;
   for (const key of (TEMPLATE_REFERENCE_KEYS[props.record.type] || [])) {
+    clearReferenceSnapshot(key);
     (props.record as unknown as Record<string, unknown>)[key] = '';
   }
 }
@@ -261,7 +263,7 @@ function placeholder(key: string, select = false) { return t(select ? 'templateE
       <a-form-item :field="key" :rules="['description','versionNote','baseVersion'].includes(key) ? [] : [{ required: true, message: t('templateEditor.required') }]" :required="!['description','versionNote','baseVersion'].includes(key)" :data-template-name="key === 'name' ? '' : undefined">
         <template #label><AppFieldLabel :text="basicLabel(key)" :colon="true" /></template>
         <a-select v-if="key === 'regulationType'" v-model="record.regulationType" :placeholder="placeholder(key,true)" allow-clear :aria-label="t('templateEditor.regulationType')"><a-option v-for="code in ['basic','single']" :key="code" :value="code">{{ t(code === 'basic' ? 'templateEditor.basicRegulation' : 'templateEditor.single') }}</a-option></a-select>
-        <a-select v-else-if="key === 'regulation'" v-model="record.regulation" :placeholder="placeholder(key,true)" allow-clear allow-search :aria-label="t('templates.regulation')" @change="onRegulationChange"><a-option v-for="code in TEMPLATE_REGULATIONS" :key="code" :value="code">{{ code }}</a-option></a-select>
+        <a-select v-else-if="key === 'regulation'" v-model="record.regulation" :placeholder="placeholder(key,true)" allow-clear allow-search :aria-label="t('templates.regulation')" @change="onRegulationChange" :options="regulationChoices" />
         <a-textarea v-else-if="key === 'description' || key === 'versionNote'" v-model="record[key]" :placeholder="placeholder(key)" :max-length="200" show-word-limit allow-clear :aria-label="t(key === 'description' ? 'templates.description' : 'templateEditor.versionNote')" />
         <a-select v-else-if="key === 'region'" v-model="record.region" :disabled="regulationScoped && !record.regulation" :placeholder="!regulationScoped || record.regulation ? placeholder('region', true) : t('templateEditor.needRegulation')" allow-clear :aria-label="t('templates.region')" @change="onRegionChange"><a-option v-for="region in regulationRegions" :key="region" :value="region">{{ t(`templates.regions.${region}`) }}</a-option></a-select>
         <a-select v-else-if="key === 'country'" v-model="record.country" :disabled="regulationScoped && !record.regulation" :placeholder="!regulationScoped || record.regulation ? placeholder('country', true) : t('templateEditor.needRegulation')" allow-search allow-clear :aria-label="t('templates.country')"><a-option v-for="country in countries" :key="country" :value="country">{{ countryLabel(country) }}</a-option></a-select>

@@ -7,7 +7,8 @@ export const REGULATION_REGIONS = snapshot.regions;
 export const MAX_TASK_REGULATIONS = 200;
 export const REGULATION_COUNTRIES: Record<string, readonly string[]> = { ...snapshot.countries, europe: ['eu', ...snapshot.countries.europe] };
 // Local authored examples are marked explicitly; the upstream snapshot remains unchanged.
-export const regulationCatalog = [...snapshot.records.map(row => ({...row, example:false})), ...REPORT_MERGE_EXAMPLE_LAWS.map(row=>({...row,example:true}))].map(row => ({ ...row, platformId: row.id, id: row.code }));
+export const regulationCatalog = [...snapshot.records.map(row => ({...row, example:false})), ...REPORT_MERGE_EXAMPLE_LAWS.map(row=>({...row,example:true}))].map(row => ({ ...row, platformId: row.id, id: row.code, label: `${row.code} · ${row.name}` }));
+export const regulationChoices = regulationCatalog.map(({ code, label }) => ({ value: code, label }));
 export function regulationsForCountry(country: string) { return regulationCatalog.filter(row => row.country === country); }
 export function validRegulationScope(region: string, country: string, laws: readonly string[]): boolean {
   return !!REGULATION_COUNTRIES[region]?.includes(country) && laws.length > 0 && laws.length <= MAX_TASK_REGULATIONS

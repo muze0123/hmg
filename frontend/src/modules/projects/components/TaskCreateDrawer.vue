@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FileAttachmentRow from '../../../shared/components/FileAttachmentRow.vue';
 /**
  * 新建 / 编辑 / 复制任务抽屉（2026-11-12 用户裁决，1:1 复刻「功能数据安全合规自评」工作台-新建任务抽屉）。
  * 任务名称（必填 ≤50，全局唯一）/ 任务描述（≤200）/ 优先级单选（默认中）/
@@ -257,8 +258,7 @@ async function cancelSave() {
             </a-upload>
             <ul v-if="fileItems.length" class="task-file-list">
               <li v-for="file in fileItems" :key="file.uid" class="task-file-row">
-                <span class="task-file-name" :title="file.file?.name ?? file.name">{{ file.file?.name ?? file.name }}</span>
-                <button class="task-file-remove" type="button" :aria-label="t('projects.taskCreate.removeFile')" @click="removeFile(file.uid)">×</button>
+                <FileAttachmentRow :name="file.file?.name ?? file.name ?? ''" :file="file.file" editable @remove="removeFile(file.uid)" />
               </li>
             </ul>
           </div>

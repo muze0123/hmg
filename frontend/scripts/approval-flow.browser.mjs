@@ -1,0 +1,36 @@
+import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+const browser=await chromium.launch({headless:true});
+const page=await browser.newPage({viewport:{width:1440,height:1000}});
+const errors=[];page.on('pageerror',error=>errors.push(error.message));
+const origin=process.env.HMG_UI_ORIGIN??'http://127.0.0.1:7399';
+try {
+ await page.goto(origin+'/templates/configuration');
+ await page.locator('tr').filter({hasText:'车型配置转交抄送模版'}).getByText('详情',{exact:true}).click();
+ const flow=page.locator('.approval-flow');await flow.waitFor();
+ assert.equal(await flow.locator('.arco-radio-group').count(),0);
+ await flow.getByRole('button',{name:'1 人已读',exact:true}).click();
+ await page.locator('.arco-modal:visible').last().waitFor();
+ assert.match(await page.locator('.arco-modal:visible').last().innerText(),/已读 1[\s\S]*未读 1/);
+ await page.locator('.arco-modal-close-btn').last().click();
+ assert.ok((await flow.innerText()).includes('已转交'));
+ await page.setViewportSize({width:390,height:844});
+ assert.equal(await flow.evaluate(el=>el.scrollWidth>el.clientWidth),false);
+ await page.setViewportSize({width:1440,height:1000});
+ await page.goto(origin+'/templates/export/EXPORT-FLOW-withdrawn-resubmitted/view');
+ await page.locator('.approval-flow').waitFor();
+ await page.locator('.approval-flow').getByText('历史',{exact:true}).click();
+ assert.match(await page.locator('.flow-round').innerText(),/第 1 轮审批[\s\S]*已撤回/);
+ await page.goto(origin+'/certificate-library/CERT-FLOW-rejected');
+ await page.locator('.approval-flow').waitFor();
+ assert.match(await page.locator('.approval-flow').innerText(),/已拒绝/);
+ assert.doesNotMatch(await page.locator('.approval-flow').innerText(),/发布审核|归档通知/);
+ await page.goto(origin+'/templates/configuration');
+ await page.locator('tr').filter({hasText:'车型配置多级会签模版'}).getByText('详情',{exact:true}).click();
+ await page.locator('#template-workflow-actions').getByRole('button',{name:'撤回',exact:true}).click();
+ await page.locator('.arco-modal:visible').last().getByRole('button',{name:'确定',exact:true}).click();
+ await page.waitForFunction(()=>document.querySelector('.approval-flow')?.textContent?.includes('已撤回'));
+ assert.ok((await page.locator('.approval-flow').innerText()).includes('已撤回'));
+ assert.deepEqual(errors,[]);
+ console.log('Approval flow browser acceptance passed: 3 modules, history, transfer, read dialog, rejection truncation, local withdrawal and narrow layout.');
+} finally {await browser.close();}

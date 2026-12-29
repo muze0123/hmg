@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import { regulationChoices } from '../../projects/data/regulationCatalog';
+import FileAttachmentRow from '../../../shared/components/FileAttachmentRow.vue';
+import { approvalBusinessEvents as approvalExampleEvents } from '../../../shared/approvalFlow';
+import { startApprovalRound, type ApprovalFlow as ApprovalFlowState } from '../../../shared/approvalFlow';
+import { approvalBridgeEnabled, submitApprovalBinding, approvalBindingStatus, bindingApprovalFlow, type ApprovalBinding } from '../../../shared/approvalBridge';
+import ApprovalFlow from '../../../shared/components/ApprovalFlow.vue';
 import TemplateProcessingTimeline from './TemplateProcessingTimeline.vue';
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -17,7 +23,7 @@ import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import {
   canEditExportTemplate, canReviewExportTemplate, canWithdrawExportTemplate, copyExportTemplate, canDeleteExportTemplate, changeExportTemplate, duplicateExportTemplateName,
-  exportTemplateActor, exportTemplateDrafts, exportTemplateFile, exportTemplateRegulation,
+  exportTemplateActor, exportTemplateDrafts, exportTemplateFile, exportTemplateRegulation, exportTemplatesConnected,
   fromExportTemplateDocument, listExportTemplateReviewers, loadExportTemplates, upsertExportTemplate,
   type ExportTemplateDraft,
 } from '../data/exportTemplateDrafts';
@@ -65,11 +71,11 @@ const editingDraft = ref(exportTemplateDrafts.value.find(draft => draft.id === d
 watch(exportTemplateDrafts, rows => { if (draftId) editingDraft.value = rows.find(row => row.id === draftId); }, { deep: true });
 const mode = route.name === 'review-export-template' ? 'review' : route.name === 'view-export-template' ? 'view' : 'edit';
 const editable = computed(() => mode === 'edit' && (!draftId || Boolean(editingDraft.value && canEditExportTemplate(editingDraft.value))));
-const reviewable = computed(() => mode !== 'edit' && Boolean(editingDraft.value && canReviewExportTemplate(editingDraft.value)));
+const reviewable = computed(() => !(approvalBridgeEnabled || editingDraft.value?.approvalFlow) && mode !== 'edit' && Boolean(editingDraft.value && canReviewExportTemplate(editingDraft.value)));
 const name = ref(editingDraft.value?.name ?? '');
 const validated = ref(false);
 const requiresFile = ref(false);
-const reviewer = ref<string | undefined>(editingDraft.value?.reviewer ?? undefined);
+const reviewer = ref<string | undefined>(draftId || exportTemplatesConnected ? editingDraft.value?.reviewer ?? undefined : exportTemplateActor.value);
 const reviewerOptions = ref<string[]>([]);
 const loadingReviewers = ref(false);
 const reviewerFailed = ref(false);
@@ -99,7 +105,7 @@ const history = computed(() => {
 const fileName = computed(() => removedFile.value ? '' : selectedFile.value?.name ?? editingDraft.value?.fileName ?? '');
 let fileGeneration = 0;
 const editor = ref<HTMLFormElement>();
-const connected = import.meta.env.VITE_HMG_API_ENABLED === 'true';
+const connected = (import.meta.env.VITE_HMG_API_ENABLED === 'true' || import.meta.env.VITE_HMG_WORKFLOW_ENABLED === 'true');
 const remoteVersions = ref<TemplateVersion[]>([]);
 const localRecords = shallowRef(templateRecords.value.slice());
 const loading = ref(connected || props.creating);
@@ -202,9 +208,7 @@ const versions = computed<CatalogVersion[]>(() => {
 const kindVersions = computed(() => versions.value.filter(version =>
   version.kind === kind.value || (!props.creating && !kind.value),
 ));
-const regulationOptions = computed(() =>
-  Array.from(new Set(kindVersions.value.map(version => version.regulation).filter(Boolean))),
-);
+
 const matchingVersions = computed(() => kindVersions.value.filter(version =>
   !showRegulation.value || version.regulation === regulationKey.value || (!props.creating && regulationKey.value === undefined),
 ));
@@ -283,6 +287,7 @@ function removeWord() {
 }
 
 async function openWord(action: 'preview' | 'download') {
+  if (action === 'preview' && selectedFile.value) { previewFile.value = selectedFile.value; previewVisible.value = true; return; }
   if (!editingDraft.value || fileBusy.value) return;
   fileBusy.value = true;
   try {
@@ -376,6 +381,15 @@ async function saveDraft(submit = false) {
         history: [...(previous?.history ?? []), { action: submit ? 'submit' : 'draft', actor: exportTemplateActor.value, time: now }],
       };
     }
+    if(!connected && submit && approvalBridgeEnabled) {
+      const binding=await submitApprovalBinding('document-export-template',record.id,{formData:{name:record.name,kind:record.kind,regulation:record.regulation,versionName:record.versionName,revision:record.revision,fileName:record.fileName}},crypto.randomUUID());
+      record.approvalFlow=bindingApprovalFlow(binding)??undefined;
+      const state=approvalBindingStatus(binding);if(state)record.status=state.toUpperCase() as typeof record.status;
+    } else if(!connected && submit && previous?.approvalFlow?.definitionId?.startsWith('opendata-example-')) {
+      const last=previous.approvalFlow.rounds.at(-1)!;
+      record.approvalFlow=startApprovalRound(previous.approvalFlow,{id:crypto.randomUUID(),initiator:{id:exportTemplateActor.value,name:exportTemplateActor.value},time:new Date().toISOString(),nodes:last.nodes,definitionId:last.definitionId,definitionRevision:last.definitionRevision});
+      record.history=approvalExampleEvents(record.approvalFlow);
+    }
     await upsertExportTemplate(record);
     saved.value = true;
   } catch (error) {
@@ -410,6 +424,19 @@ async function copyDetail() {
   if (!editingDraft.value) return;
   try { const copy = await copyExportTemplate(editingDraft.value); await router.push({name:'edit-export-template',params:{draftId:copy.id}}); }
   catch { Message.error(t('templateExport.actionFailed')); }
+}
+async function localFlowChanged(flow:ApprovalFlowState) {
+ if(!editingDraft.value)return;const state=flow.rounds.at(-1)!.status;
+ const row={...editingDraft.value,approvalFlow:flow,status:(state==='active'?'REVIEWING':state==='approved'?'COMPLETED':state.toUpperCase()) as typeof editingDraft.value.status,history:approvalExampleEvents(flow)};
+ await upsertExportTemplate(row);editingDraft.value=row;
+}
+async function workflowChanged(binding:ApprovalBinding) {
+ if(!editingDraft.value || !binding.current)return;
+ const flow=bindingApprovalFlow(binding);const status=approvalBindingStatus(binding);
+ if(JSON.stringify(editingDraft.value.approvalFlow??null)===JSON.stringify(flow) && (!status || editingDraft.value.status===status.toUpperCase()))return;
+ if(connected){try{editingDraft.value=fromExportTemplateDocument(await request<ExportTemplateDocument>(`/export-templates/${encodeURIComponent(editingDraft.value.id)}`));}catch{Message.error(t('approvalFlow.loadFailed'));return;}}
+ editingDraft.value.approvalFlow=flow??undefined;
+ if(status)editingDraft.value.status=status.toUpperCase() as typeof editingDraft.value.status;
 }
 async function review(action: 'approve' | 'reject') {
   if (!opinion.value.trim() || Array.from(opinion.value).length > 200) { approvalError.value = true; nextTick(() => document.getElementById('export-approval-opinion')?.focus()); return; }
@@ -544,11 +571,12 @@ async function copyMarker(marker: string) {
           <a-button class="app-btn-neutral" :loading="saving && !requiresFile" :disabled="saving || loading || failed || checkingWord" @click="saveDraft()">{{ t('templateExport.saveDraft') }}</a-button>
           <a-button type="primary" :loading="saving && requiresFile" :disabled="saving || loading || failed || checkingWord || loadingReviewers" @click="saveDraft(true)">{{ t('templateExport.submit') }}</a-button>
         </template>
-        <a-button v-if="mode !== 'edit' && editingDraft && canWithdrawExportTemplate(editingDraft)" class="app-btn-neutral" :disabled="saving" @click="detailConfirmation='withdraw'">{{ t('taskWithdrawal.action') }}</a-button>
+        <a-button v-if="mode !== 'edit' && editingDraft && !(approvalBridgeEnabled || editingDraft.approvalFlow) && canWithdrawExportTemplate(editingDraft)" class="app-btn-neutral" :disabled="saving" @click="detailConfirmation='withdraw'">{{ t('taskWithdrawal.action') }}</a-button>
 
         <a-button v-if="mode !== 'edit' && editingDraft" class="app-btn-neutral" :disabled="saving" @click="copyDetail">{{ t('templates.copy') }}</a-button>
         <a-button v-if="mode !== 'edit' && editingDraft && canDeleteExportTemplate(editingDraft)" class="app-btn-neutral" status="danger" :disabled="saving" @click="detailConfirmation='delete'">{{ t('templates.delete') }}</a-button>
         <a-button v-if="mode !== 'edit' && editingDraft && canEditExportTemplate(editingDraft)" type="primary" :disabled="saving" @click="router.push({ name:'edit-export-template', params:{draftId:editingDraft.id} })">{{ t('templates.edit') }}</a-button>
+        <span v-if="mode !== 'edit'" id="export-workflow-actions" />
         <template v-if="reviewable">
           <a-button status="danger" :disabled="saving || loading || failed" @click="openDecision('reject')">{{ t('vehicle.reject') }}</a-button>
           <a-button type="primary" :loading="saving" :disabled="loading || failed" @click="openDecision('approve')">{{ t('vehicle.pass') }}</a-button>
@@ -629,11 +657,11 @@ async function copyMarker(marker: string) {
               :class="{ 'app-filter-control': !creating }"
               :aria-label="t('templateExport.regulation')"
               :placeholder="t(creating ? 'templateExport.selectRegulation' : 'templates.all')"
-              :disabled="!regulationOptions.length || loading || failed"
+              :disabled="!regulationChoices.length || loading || failed"
               :trigger-props="popupProps"
               allow-search
               allow-clear
-              :options="regulationOptions"
+              :options="regulationChoices"
             />
             <span v-else class="app-detail-value">{{ regulationKey || '—' }}</span>
             <span v-if="creating && validated && regulationKey === undefined" class="field-error">{{ t('templateExport.selectRegulation') }}</span>
@@ -770,19 +798,7 @@ async function copyMarker(marker: string) {
           >
             {{ t(fileName ? 'templateExport.replaceWord' : 'templateExport.uploadWord') }}
           </a-button>
-          <div v-if="fileName" class="upload-file">
-            <span class="word-icon" aria-hidden="true"><IconFile /><b>W</b></span>
-            <span class="word-name">{{ fileName }}</span>
-            <div v-if="!editable" class="word-actions">
-              <a-tooltip :content="t('templateExport.viewWord')">
-                <a-button type="text" :aria-label="t('templateExport.viewWord')" :disabled="fileBusy" @click="openWord('preview')"><IconEye /></a-button>
-              </a-tooltip>
-              <a-tooltip :content="t('archive.download')">
-                <a-button type="text" :aria-label="t('archive.download')" :disabled="fileBusy" @click="openWord('download')"><IconDownload /></a-button>
-              </a-tooltip>
-            </div>
-            <a-button v-if="editable" type="text" class="remove-word" :aria-label="t('templateExport.removeWord')" :disabled="checkingWord || saving" @click="removeWord"><IconDelete /></a-button>
-          </div>
+          <FileAttachmentRow v-if="fileName" :name="fileName" :editable="editable" :disabled="checkingWord || saving || fileBusy" external @preview="openWord('preview')" @download="openWord('download')" @remove="removeWord" />
           <span v-else-if="editable && !selectedVersion">{{ t('templateExport.wordAfterVersion') }}</span>
           <span v-else-if="!editable">—</span>
           <span v-if="selectedMarkers.length && !incompatibleMarker && !fileError">
@@ -797,6 +813,7 @@ async function copyMarker(marker: string) {
         <AppListToolbar class="detail-block-header" :title="t('templateExport.reviewOpinion')" />
         <p class="review-opinion-text app-detail-value">{{ editingDraft?.opinion }}</p>
       </section>
+      <ApprovalFlow v-if="creating && mode !== 'edit' && editingDraft" @local-change="localFlowChanged" @change="workflowChanged" actions-target="export-workflow-actions" form-code="document-export-template" :object-id="editingDraft.id" :flow="editingDraft.approvalFlow" :events="history" :reviewer="editingDraft.reviewer" :submitter="editingDraft.submitter" :status="editingDraft.status" :current-user="exportTemplateActor" />
       <section v-if="creating && mode !== 'edit' && editingDraft" class="catalog-panel" :aria-label="t('certificateLibrary.timeline')">
         <AppListToolbar class="detail-block-header" :title="t('certificateLibrary.timeline')" />
         <TemplateProcessingTimeline :events="history" :name="name" :reviewer="editingDraft.reviewer" />

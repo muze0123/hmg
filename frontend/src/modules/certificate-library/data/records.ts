@@ -1,3 +1,5 @@
+import { createApprovalFlowExamples, approvalExampleEvents, approvalExampleNames } from '../../../shared/approvalFlowExamples';
+import type { ApprovalFlow } from '../../../shared/approvalFlow';
 import { ref } from 'vue';
 import { syncTechnicalSections, technicalTasks } from '../../technical/data/technical';
 import { MOCK_CURRENT_USER, people } from '../../projects/data/projects';
@@ -21,6 +23,7 @@ export interface LibraryEntry extends CertificateEntry {
 }
 
 export interface LibraryRecord {
+  approvalFlow?: ApprovalFlow;
   id: string;
   name: string;
   project: string;
@@ -80,24 +83,10 @@ function sampleCertificatePdf(): File | null {
 // 尚未由工作台同步，这里显式同步一次（幂等），避免列表与关联法规为空。
 try { syncTechnicalSections(); } catch { /* 种子失败时仍按当前数据渲染空态 */ }
 const personName = (value: string) => value === MOCK_CURRENT_USER.accountId ? MOCK_CURRENT_USER.name : value === 'section-executor' ? people[0]! : value === 'section-reviewer' ? people[1]! : value;
-// 审批中三类身份演示（2026-12-17 用户裁决）：
-// ① 当前用户=提交人（非审批人）→ 详情、撤回；② 非提交人但为审批人 → 详情、审批；
-// ③ 当前用户既是提交人又是审批人 → 详情、撤回、审批。
-type ReviewIdentity = 'submitter' | 'reviewer' | 'both';
-const REVIEW_IDENTITIES: readonly ReviewIdentity[] = ['submitter', 'reviewer', 'both'];
-let reviewIdentityIndex = 0;
-function reviewPeople(): { submitter: string; reviewer: string } {
-  const identity = REVIEW_IDENTITIES[reviewIdentityIndex++ % REVIEW_IDENTITIES.length]!;
-  if (identity === 'submitter') return { submitter: MOCK_CURRENT_USER.name, reviewer: people[1]! };
-  if (identity === 'reviewer') return { submitter: people[0]!, reviewer: MOCK_CURRENT_USER.name };
-  return { submitter: MOCK_CURRENT_USER.name, reviewer: MOCK_CURRENT_USER.name };
-}
 export const libraryRecords = ref<LibraryRecord[]>(technicalTasks.slice(0, 16).map((task, index) => {
   const status = LIBRARY_STATUSES[index % LIBRARY_STATUSES.length]!;
-  const peopleOfRecord = status === 'reviewing'
-    ? reviewPeople()
-    : { submitter: personName(task.owner) || MOCK_CURRENT_USER.name, reviewer: personName(task.reviewer) || people[1]! };
-  const { submitter, reviewer } = peopleOfRecord;
+  const submitter = personName(task.owner) || MOCK_CURRENT_USER.name;
+  const reviewer = MOCK_CURRENT_USER.name;
   const events: LibraryEvent[] = [
     { id: 'created', action: 'create', actor: submitter, time: task.createdAt },
     { id: 'draft', action: 'draft', actor: submitter, time: '2026-11-02 09:00:00' },
@@ -123,3 +112,16 @@ export const libraryRecords = ref<LibraryRecord[]>(technicalTasks.slice(0, 16).m
     history,
   };
 }));
+
+// Explicit local acceptance records, separate from ordinary certificate task records.
+if(import.meta.env.VITE_HMG_WORKFLOW_ENABLED !== 'true') {
+ const source=libraryRecords.value[0];
+ if(source)createApprovalFlowExamples({ id: MOCK_CURRENT_USER.accountId, name: MOCK_CURRENT_USER.name }).forEach((example,index)=>{
+  const row=JSON.parse(JSON.stringify(source)) as LibraryRecord;
+  row.id=`CERT-FLOW-${example.key}`;row.name=`证书${approvalExampleNames[index]}`;
+  row.entries=row.entries.map((entry,n)=>({...entry,name:row.name,number:`FLOW-${index+1}-${n+1}`,files:[],file:null}));
+  row.approvalFlow=structuredClone(example.flow);row.status=example.status==='active'?'reviewing':example.status==='approved'?'completed':example.status;
+  row.submitter=MOCK_CURRENT_USER.name;row.reviewer=MOCK_CURRENT_USER.name;row.history=[];row.events=approvalExampleEvents(example.flow).map((event,n)=>({id:`${row.id}-event-${n}`,action:event.action,actor:event.actor,time:event.time,comment:event.opinion}));
+  libraryRecords.value.push(row);
+ });
+}

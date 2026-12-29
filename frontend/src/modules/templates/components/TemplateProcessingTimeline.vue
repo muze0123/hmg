@@ -5,7 +5,7 @@ import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
 interface ProcessingEvent { action: string; actor: string | null; time: string; opinion?: string | null }
 const props = defineProps<{ events: readonly ProcessingEvent[]; name: string; reviewer?: string | null }>();
 const { t, te, locale } = useI18n();
-const actions: Record<string, string> = { create:'created', created:'created', draft:'draft', submit:'submitted', submitted:'submitted', review:'submitted', approve:'approved', approved:'approved', reject:'rejected', rejected:'rejected', withdraw:'withdraw' };
+const actions: Record<string, string> = { 'workflow-not-required':'workflowNotRequired', create:'created', created:'created', draft:'draft', submit:'submitted', submitted:'submitted', review:'submitted', approve:'approved', approved:'approved', reject:'rejected', rejected:'rejected', withdraw:'withdraw' };
 const orderedEvents = computed(() => props.events.map((event,index) => ({...event,index})).sort((a,b) => a.time.localeCompare(b.time) || a.index-b.index));
 function actionLabel(action: string) {
   const key = actions[action] || action;

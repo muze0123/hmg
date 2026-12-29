@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import FileAttachmentRow from '../../../shared/components/FileAttachmentRow.vue';
+import { approvalBusinessEvents as approvalExampleEvents } from '../../../shared/approvalFlow';
+import type { ApprovalFlow } from '../../../shared/approvalFlow';
+import { startApprovalRound } from '../../../shared/approvalFlow';
+import { approvalBridgeEnabled, submitApprovalBinding, bindingApprovalFlow, approvalBindingStatus, type ApprovalBinding } from '../../../shared/approvalBridge';
 import { templateDependencies, templateDeletable } from '../data/governance';
 import { snapshotReferences } from '../../../shared/executionDependencies';
 import { useSamePageNavigation } from '../../../shared/composables/samePageNavigation';
@@ -51,7 +56,7 @@ const usageDetail = computed(() => usageRecords.find(row => row.id === usageDeta
 function openUsageDetail(id: string) { usageDetailId.value = id; usageDrawerOpen.value = true; }
 const taskCenter = useTaskCenterStore();
 const userProfile = useUserProfileStore();
-const currentUser = computed(() => userProfile.profile.displayName || userProfile.profile.account);
+const currentUser = computed(() => userProfile.profile.displayName || userProfile.profile.account || TEMPLATE_CURRENT_USER);
 // 状态外观由 AppStatusTag 统一承载；业务枚举 → 语义角色见 src/shared/status.ts。
 const types = ['vehicle', 'technical', 'testing', 'report', 'certificate'];
 
@@ -71,10 +76,10 @@ const discard = ref(false);
 /** 2026-11-16 用户裁决：5 个类型 tab 统一一套列 / 筛选 / 状态机 / 行操作 / 工具栏。 */
 type ViewMode = 'submitter' | 'approver';
 /** 审批中行按身份判定（2026-12-17 终版裁决，退役视角切换）：提交人专属撤回、审批人专属审批、同一人三键同显。
- *  当前用户口径取模块常量（本地演示态 userProfile 为空，需回退到 MOCK_CURRENT_USER）。 */
+ *  本地演示按当前登录身份判断。 */
 const viewMode = ref<ViewMode>('submitter'); // 保留以免模板其它段落引用；行操作不再依赖它
-const isSubmitter = (row: TemplateRecord) => row.submitter === TEMPLATE_CURRENT_USER;
-const isReviewer = (row: TemplateRecord) => !!row.reviewer && row.reviewer === TEMPLATE_CURRENT_USER;
+const isSubmitter = (row: TemplateRecord) => row.submitter === currentUser.value;
+const isReviewer = (row: TemplateRecord) => row.reviewer === currentUser.value;
 
 /* 时间口径：导出任务时间戳精确到秒，导入任务与文件名按客户端日历日期。 */
 function pad2(value: number): string { return String(value).padStart(2, '0'); }
@@ -516,10 +521,12 @@ const importSheetLabels = computed<TemplateImportSheetLabels>(() => {
   const basicKeys = importBasicKeys(type);
   const extraKeys = importExtraKeys(type);
   const entryKeys = ['template', 'number', 'name', 'format', ...extraKeys, IMPORT_COLUMNS_KEY];
+  const regulation = TEMPLATE_REGULATIONS[0]!;
+  const region = regulationRegionOf(regulation);
   const sample: Record<string, string> = {
     name: '示例模版（可删除此行）',
-    regulationType: t('templateEditor.basicRegulation'), regulation: TEMPLATE_REGULATIONS[0],
-    region: t('templates.regions.europe'), country: t('templates.countries.eu'), vehicleType: t('templates.vehicleTypes.m1n1'),
+    regulationType: t('templateEditor.basicRegulation'), regulation,
+    region: t(`templates.regions.${region}`), country: t(`templates.countries.${regulationCountryOf(regulation, region)}`), vehicleType: t('templates.vehicleTypes.m1n1'),
     version: 'V1.0.0', baseVersion: '', refVehicle: '', refTechnical: '', refTesting: '', refReport: '',
     description: '示例描述', versionNote: '',
   };
@@ -895,8 +902,21 @@ function overflowActions(row: TemplateRecord): RowAction[] {
   return available.length > 3 ? available.slice(2) : [];
 }
 
+function localFlowChanged(flow:ApprovalFlow) {
+ if(!selected.value)return;const stored=records.value.find(row=>row.id===selected.value!.id);if(!stored)return;
+ const row=structuredClone(toRaw(stored));row.approvalFlow=flow;const status=flow.rounds.at(-1)!.status;row.status=status==='active'?'reviewing':status==='approved'?'completed':status;row.events=approvalExampleEvents(flow);
+ commitTemplateRecords(records.value.map(item=>item.id===row.id?row:item));
+}
+function workflowChanged(binding:ApprovalBinding) {
+ if(!binding.current || !selected.value)return;
+ const stored=records.value.find(row=>row.id===selected.value!.id);if(!stored)return;
+ const flow=bindingApprovalFlow(binding);const status=approvalBindingStatus(binding);
+ if(JSON.stringify(stored.approvalFlow??null)===JSON.stringify(flow) && (!status||stored.status===status))return;
+ const row=structuredClone(toRaw(stored));row.approvalFlow=flow??undefined;if(status)row.status=status;if(flow)row.events=[...(row.events??[]).filter(event=>['create','created','draft'].includes(event.action)),...approvalExampleEvents(flow)];
+ commitTemplateRecords(records.value.map(item=>item.id===row.id?row:item));
+}
 const detailRecord = computed(() => selected.value && (records.value.find(row => row.id === selected.value!.id) || selected.value));
-const detailActions = computed(() => detailRecord.value ? configRowActions(detailRecord.value).filter(action => action !== 'view') : []);
+const detailActions = computed(() => detailRecord.value ? configRowActions(detailRecord.value).filter(action => action !== 'view' && !((approvalBridgeEnabled || detailRecord.value?.approvalFlow) && ['withdraw','approve'].includes(action))) : []);
 const detailExtras = computed(() => detailActions.value.filter(action => !['edit','withdraw','approve'].includes(action)));
 function openDetailDecision(result: 'pass' | 'reject') {
   if (!detailRecord.value || !isReviewer(detailRecord.value) || detailRecord.value.status !== 'reviewing') return;
@@ -927,6 +947,7 @@ function copyRow(row: TemplateRecord) {
     name: row.name,
     history: [],
     events: [],
+    approvalFlow: undefined,
     status: 'submitting',
     disabled: false,
     createdBy: currentUser.value,
@@ -945,7 +966,7 @@ function runAction(action: RowAction, row: TemplateRecord) {
   if (action === 'edit') { open(row, true); return; }
   if (action === 'copy') { copyRow(row); return; }
   if (action === 'delete') { if (!templateDeletable(row)) dependencyTarget.value = row; else deleteTarget.value = row; return; }
-  if (action === 'withdraw') { withdrawTarget.value = row; return; }
+  if (action === 'withdraw') { if(approvalBridgeEnabled || row.approvalFlow){open(row,false);return;}withdrawTarget.value = row; return; }
   if (action === 'approve') { open(row, false); return; }
 }
 function onRowMoreSelect(value: unknown, row: TemplateRecord) {
@@ -1072,12 +1093,25 @@ async function save(submit = false) {
     row.referenceSnapshots = pinned.referenceSnapshots;
   } catch { Message.error(t('dependencyGuard.invalidReferences')); return; }
   if (previous && previous.version !== row.version) { const snapshot = structuredClone(toRaw(previous)); delete snapshot.history; row.history = [...(previous.history || []), snapshot]; }
+  let binding:ApprovalBinding|undefined;
+  if(submit && approvalBridgeEnabled) {
+    try { binding=await submitApprovalBinding('task-fill-template',row.id,{formData:{name:row.name,type:row.type,version:row.version,region:row.region,country:row.country,vehicleType:row.vehicleType,description:row.description,regulation:row.regulation,status:'reviewing',submitter:currentUser.value,createdBy:row.createdBy,updatedBy:currentUser.value}},crypto.randomUUID()); }
+    catch {Message.error(t('approvalFlow.loadFailed'));return;}
+  }
   const now = clockText(new Date());
   (row.events ||= []).push({ action: previous ? (submit ? 'submitted' : 'draft') : 'created', actor: currentUser.value, time: now });
   if (!previous && submit) row.events.push({ action: 'submitted', actor: currentUser.value, time: now });
   row.updated = dayText(new Date());
   row.updatedBy = currentUser.value;
-  row.status = submit ? 'reviewing' : 'submitting';
+  row.status = submit ? binding ? approvalBindingStatus(binding)??'reviewing' : 'reviewing' : 'submitting';
+  if (submit && !approvalBridgeEnabled && import.meta.env.VITE_HMG_API_ENABLED !== 'true' && !row.approvalFlow) {
+    row.submitter = row.reviewer = currentUser.value;
+  }
+  if(binding)row.approvalFlow=bindingApprovalFlow(binding)??undefined;
+  else if(submit && row.approvalFlow?.definitionId?.startsWith('opendata-example-')) {
+   const last=row.approvalFlow.rounds.at(-1)!;row.approvalFlow=startApprovalRound(row.approvalFlow,{id:crypto.randomUUID(),initiator:{id:currentUser.value,name:currentUser.value},time:now,nodes:last.nodes,definitionId:last.definitionId,definitionRevision:last.definitionRevision});
+   row.events=approvalExampleEvents(row.approvalFlow);
+  }
   const index = records.value.findIndex(item => item.id === row.id);
   try {
     const next = records.value.slice();
@@ -1338,7 +1372,7 @@ onBeforeRouteUpdate(async () => {
             <a-button class="template-outline" @click="save(false)">{{ t('templates.save') }}</a-button>
             <a-button type="primary" @click="save(true)">{{ t('templateEditor.submit') }}</a-button>
           </template>
-          <template v-else-if="detailRecord">
+          <template v-else-if="detailRecord"><span id="template-workflow-actions" />
             <a-button v-if="detailActions.includes('withdraw')" class="template-outline" @click="runAction('withdraw',detailRecord)">{{ t('templates.withdraw') }}</a-button>
             <a-button v-for="action in detailExtras" :key="action" class="template-outline" :status="action === 'delete' ? 'danger' : 'normal'" @click="runAction(action,detailRecord)">{{ actionLabel(action) }}</a-button>
             <a-button v-if="detailActions.includes('edit')" type="primary" @click="runAction('edit',detailRecord)">{{ t('templates.edit') }}</a-button>
@@ -1353,7 +1387,7 @@ onBeforeRouteUpdate(async () => {
 
         </template>
         <template v-else>
-          <TemplateDetail :record="selected" :records="records" />
+          <TemplateDetail @local-flow-change="localFlowChanged" @workflow-change="workflowChanged" :record="selected" :records="records" />
         </template>
       </section>
     </template>
@@ -1439,6 +1473,7 @@ onBeforeRouteUpdate(async () => {
         <a-upload draggable :disabled="importing" :auto-upload="false" :limit="1" :file-list="importFiles" :show-file-list="false" accept=".xlsx" @change="onImportFilesChange">
           <template #upload-button><div class="template-import-target"><IconFolder class="import-folder" /><p v-if="importFiles.length" class="selected-filename">{{ importFiles[0]?.name }}</p><p>{{ t('templateImport.hint') }}</p><a-button type="primary" :disabled="importing">{{ t(importFiles.length ? 'templateImport.reupload' : 'templateImport.upload') }}</a-button></div></template>
         </a-upload>
+        <FileAttachmentRow v-for="file in importFiles" :key="file.uid" :name="file.name || file.file?.name || ''" :file="file.file" editable :disabled="importing" @remove="importFiles = []" />
         <div class="template-import-notes"><h3>{{ t('templateImport.notes') }}</h3><ol><li v-for="key in ['format','size','required','fields','duplicates','errors']" :key="key">{{ t(`templateImport.${key}`) }}</li></ol></div>
         <a-button type="text" :disabled="!importTemplateBlob || importing" @click="downloadImportTemplate"><template #icon><IconDownload /></template>{{ t('templates.importTemplate') }}</a-button>
       </div>

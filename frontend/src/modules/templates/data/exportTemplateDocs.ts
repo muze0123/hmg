@@ -1,16 +1,18 @@
+import type { ApprovalFlow } from '../../../shared/approvalFlow';
 import type { Kind } from '../../../shared/api/hmg';
 
 export const exportTemplateStatuses = ['DRAFT', 'REVIEWING', 'COMPLETED', 'REJECTED', 'WITHDRAWN'] as const;
 export type ExportTemplateStatus = typeof exportTemplateStatuses[number];
 
 export interface ExportTemplateEvent {
-  action: 'draft' | 'submit' | 'withdraw' | 'approve' | 'reject';
+  action: 'draft' | 'workflow-not-required' | 'submit' | 'withdraw' | 'approve' | 'reject';
   actor: string | null;
   time: string;
   opinion?: string | null;
 }
 
 export interface ExportTemplateDocument {
+  approvalFlow?: ApprovalFlow;
   id: string;
   name: string;
   versionId: string;
