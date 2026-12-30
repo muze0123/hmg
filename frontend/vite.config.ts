@@ -1,6 +1,6 @@
-import { fileURLToPath } from 'node:url';
-import { reviewHandler } from '../backend/local-review.mjs';
-import { defineConfig, type ViteDevServer, type PreviewServer } from 'vite';
+import { existsSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { defineConfig, type Plugin, type ViteDevServer, type PreviewServer } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { vitePluginForArco } from '@arco-plugins/vite-vue';
 
@@ -14,10 +14,24 @@ import { vitePluginForArco } from '@arco-plugins/vite-vue';
 const vueOfficeEntry = (pkg: string, file: string) =>
   fileURLToPath(new URL(`./node_modules/@vue-office/${pkg}/lib/v3/${file}`, import.meta.url));
 
-const localReview = {
+/* 本地外部审核中间件在仓库 backend/ 下，仅本机开发可用；线上发布只上传 frontend/
+   目录，沙箱内不存在该模块。改为按存在性懒加载，避免部署环境配置加载失败。 */
+const localReviewEntry = fileURLToPath(new URL('../backend/local-review.mjs', import.meta.url));
+const loadReviewHandler = async () =>
+  existsSync(localReviewEntry)
+    ? (await import(pathToFileURL(localReviewEntry).href)).reviewHandler
+    : null;
+
+const localReview: Plugin = {
   name: 'hmg-local-technical-review',
-  configureServer(server: ViteDevServer) { server.middlewares.use(reviewHandler()); },
-  configurePreviewServer(server: PreviewServer) { server.middlewares.use(reviewHandler()); },
+  async configureServer(server: ViteDevServer) {
+    const reviewHandler = await loadReviewHandler();
+    if (reviewHandler) server.middlewares.use(reviewHandler());
+  },
+  async configurePreviewServer(server: PreviewServer) {
+    const reviewHandler = await loadReviewHandler();
+    if (reviewHandler) server.middlewares.use(reviewHandler());
+  },
 };
 
 export default defineConfig({

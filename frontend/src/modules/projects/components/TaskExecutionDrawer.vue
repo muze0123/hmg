@@ -10,7 +10,7 @@ import { protectedMainRegulations, synchronizeMainSections } from '../data/regul
 import RegulationMultiSelect from './RegulationMultiSelect.vue';
 import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
-import { projects, TASK_CODES, MOCK_CURRENT_USER, people, syncProjectApproval, type SubTask } from '../data/projects';
+import { projects, MOCK_CURRENT_USER, people, syncProjectApproval, type SubTask } from '../data/projects';
 import { templateRecords } from '../../templates/data/templates';
 import { createVehicleTask, vehicleTemplateValid } from '../../vehicle/data/execution';
 import { saveVehicle } from '../../vehicle/data/vehicle';
@@ -29,9 +29,10 @@ const vehicleOptions = [
   { brand: '品牌2', series: [{ name: 'S3', models: ['M4', 'M5'] }] },
 ];
 const vehicleTemplates = computed(() => templateRecords.value.filter(template => template.type === 'vehicle' && template.status === 'completed' && !template.disabled));
+const executionTaskOrder = ['vehicle', 'technical', 'testing', 'report', 'certificate'] as const;
 const savedDraft = record.value?.executionDraft;
 const initialLaws = savedDraft?.regulations ?? record.value?.regulations ?? [];
-const form = reactive({ regulationRegion: savedDraft?.regulationRegion ?? record.value?.regulationRegion ?? '', regulationCountry: savedDraft?.regulationCountry ?? record.value?.regulationCountry ?? '', regulations: [...new Set(initialLaws.filter(Boolean))], brand: savedDraft?.brand ?? record.value?.brand ?? '', series: savedDraft?.series ?? record.value?.series ?? '', model: savedDraft?.model ?? record.value?.model ?? '', tasks: TASK_CODES.map(code => {
+const form = reactive({ regulationRegion: savedDraft?.regulationRegion ?? record.value?.regulationRegion ?? '', regulationCountry: savedDraft?.regulationCountry ?? record.value?.regulationCountry ?? '', regulations: [...new Set(initialLaws.filter(Boolean))], brand: savedDraft?.brand ?? record.value?.brand ?? '', series: savedDraft?.series ?? record.value?.series ?? '', model: savedDraft?.model ?? record.value?.model ?? '', tasks: executionTaskOrder.map(code => {
   const draftTask = savedDraft?.tasks.find(item => item.code === code);
   if (draftTask) return { ...draftTask, enabled: code === 'vehicle' || draftTask.enabled, executor: draftTask.executor || '', reviewer: draftTask.reviewer || '', template: code === 'vehicle' ? draftTask.template : '' };
   const existing = record.value?.subTasks.find(item => item.code === code);
