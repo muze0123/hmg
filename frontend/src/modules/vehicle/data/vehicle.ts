@@ -10,7 +10,7 @@ function normalizePriority(value: unknown): TaskPriority {
 /** Local task storage until the vehicle execution API contract is available. */
 export interface Entry { partId?: string; referenceTaskId?: string; number?: string; partsCertificate?: string; id?: string; note?: string; columns?: string[]; name: string; format: string; tag: string; values: string[] }
 export interface FillingAssignment { tag: string; label: string; owner: string; status: 'pending' | 'filling' | 'submitted' | 'returned'; reason: string; submittedAt?: string }
-export interface Vehicle { submissionHistory?: {round:number; entries:Entry[]; references:Vehicle['approvedReferenceSources']; time:string}[]; sectionExecutionSubmitted?: boolean; sectionDraft?: boolean; sectionExecutedAt?: string; approvedReferenceSources?: Partial<Record<'refVehicle' | 'refTechnical' | 'refTesting' | 'refReport', Vehicle[]>>; approvalRound?: number; dependencyResets?: string[]; assignments?: FillingAssignment[]; rowIds?: string[]; projectId?: string; brand?: string; series?: string; model?: string; templateSnapshot?: TemplateRecord; sourceProject?: Project; createdAt?: string; executedAt?: string; reviewedAt?: string; reviews?: { round?: number; actor?: string; opinion: string; result: string; time: string }[]; id: string; name: string; status: TaskStatus; priority: TaskPriority; start: string; end: string; actual: string; region: string; country: string; type: string; template: string; reviewer: string; executor: string; version: string; note: string; attachment: string; entries: Entry[]; returnedFromReview?: boolean }
+export interface Vehicle { practice?: boolean; submissionHistory?: {round:number; entries:Entry[]; references:Vehicle['approvedReferenceSources']; time:string}[]; sectionExecutionSubmitted?: boolean; sectionDraft?: boolean; sectionExecutedAt?: string; approvedReferenceSources?: Partial<Record<'refVehicle' | 'refTechnical' | 'refTesting' | 'refReport', Vehicle[]>>; approvalRound?: number; dependencyResets?: string[]; assignments?: FillingAssignment[]; rowIds?: string[]; projectId?: string; brand?: string; series?: string; model?: string; templateSnapshot?: TemplateRecord; sourceProject?: Project; createdAt?: string; executedAt?: string; reviewedAt?: string; reviews?: { round?: number; actor?: string; opinion: string; result: string; time: string }[]; id: string; name: string; status: TaskStatus; priority: TaskPriority; start: string; end: string; actual: string; region: string; country: string; type: string; template: string; reviewer: string; executor: string; version: string; note: string; attachment: string; entries: Entry[]; returnedFromReview?: boolean }
 // Scope-aware fixture generation. Older local snapshots remain stored but cannot overwrite new main scopes.
 const STORAGE_KEY = 'hmg-vehicle-v5';
 export const vehicleRecords = ref<Vehicle[]>([]);
@@ -30,7 +30,7 @@ try {
 export function saveVehicle(record: Vehicle) {
   const exists = vehicleRecords.value.some(item => item.id === record.id);
   const next = exists ? vehicleRecords.value.map(item => item.id === record.id ? record : item) : [record, ...vehicleRecords.value];
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(next.filter(row => !row.practice)));
   vehicleRecords.value = next;
 }
 

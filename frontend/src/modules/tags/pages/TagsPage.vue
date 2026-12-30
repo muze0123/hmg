@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { fillTags } from '../../../app/practiceCatalog';
 import { computed, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Message, type TableColumnData } from '@arco-design/web-vue';
@@ -62,7 +63,7 @@ const defaultFilterItems = computed<ColumnSettingsItem[]>(() => defaultFilterSet
 
 const draft = reactive<Partial<Record<FieldKey, string>>>({});
 const applied = ref<Partial<Record<FieldKey, string>>>({});
-function applyFilters() { applied.value = { ...draft }; page.value = 1; }
+function applyFilters() { applied.value = { ...draft }; page.value = 1; fillTags(applied.value,resultRows.value.length); }
 function resetFilters() {
   for (const key of FIELD_KEYS) draft[key] = '';
   applied.value = {};
@@ -394,7 +395,7 @@ function confirmDelete() {
           </div>
         </template>
         <template #empty>
-          <a-empty :description="hasApplied ? t('tags.noMatch') : t('tags.empty')" />
+          <a-empty :description="hasApplied ? t('designSystem.listNoMatch') : t('designSystem.listEmpty')" />
         </template>
       </a-table>
 
@@ -517,7 +518,6 @@ function confirmDelete() {
 .row-action { padding: 0; border: 0; background: transparent; color: var(--app-color-primary); font: inherit; font-weight: 400; cursor: pointer; }
 .row-action:hover { text-decoration: underline; }
 .row-action:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
-.row-action--danger { color: rgb(var(--danger-6)); }
 .row-action--danger:hover { text-decoration: underline; }
 
 /* 业务抽屉壳（DESIGN.md · Drawer / Business-drawer surface）：a-drawer teleport 到 body，

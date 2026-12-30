@@ -1,3 +1,4 @@
+import { toRaw } from 'vue';
 /** Browser-only workspace adapter. A server adapter replaces this boundary in connected mode. */
 export interface WorkspaceSnapshot { schema: 1; revision: number; savedAt: string; data: Record<string, unknown> }
 const DATABASE = 'hmg-business-workspace';
@@ -36,30 +37,46 @@ export async function writeWorkspace(snapshot: WorkspaceSnapshot, expectedRevisi
 }
 // Blob URLs expire at refresh. Store the underlying Blob, then issue fresh URLs on restore.
 const packedUrls = new Map<string, Blob>();
-export async function packWorkspace(value: unknown): Promise<unknown> {
+// Preserve shared pinned schemas when cloning a large workspace. Only object URLs need async I/O.
+function copyWorkspace(value: unknown, packing: boolean, pending: Promise<void>[], seen = new WeakMap<object, unknown>()): unknown {
   if (value instanceof Blob) return value;
-  if (typeof value === 'string' && value.startsWith('blob:')) {
-    let blob = packedUrls.get(value);
-    if (!blob) { const response = await fetch(value); if (!response.ok) throw new Error('Attachment is unavailable'); blob = await response.blob(); packedUrls.set(value, blob); }
-    return { __hmgObjectUrl: blob };
+  if (packing && typeof value === 'string' && value.startsWith('blob:')) {
+    const container = { __hmgObjectUrl: packedUrls.get(value) };
+    if (!container.__hmgObjectUrl) pending.push(fetch(value).then(async response => {
+      if (!response.ok) throw new Error('Attachment is unavailable');
+      container.__hmgObjectUrl = await response.blob();
+      packedUrls.set(value, container.__hmgObjectUrl);
+    }));
+    return container;
   }
-  if (Array.isArray(value)) return Promise.all(value.map(packWorkspace));
-  if (value && typeof value === 'object') {
-    const result: Record<string, unknown> = {};
-    for (const [key, child] of Object.entries(value)) result[key] = await packWorkspace(child);
-    return result;
+  if (!value || typeof value !== 'object') return value;
+  // Publishing a snapshot is not a reactive read. Avoid proxy traversal and retain shared schemas.
+  const raw = toRaw(value);
+  if (raw !== value) return copyWorkspace(raw, packing, pending, seen);
+  if (seen.has(value)) return seen.get(value);
+  const source = value as Record<string, unknown>;
+  if (!packing && source.__hmgObjectUrl instanceof Blob) {
+    const url = URL.createObjectURL(source.__hmgObjectUrl);
+    packedUrls.set(url, source.__hmgObjectUrl);
+    return url;
   }
-  return value;
+  if (Array.isArray(value)) {
+    const list: unknown[] = [];
+    seen.set(value, list);
+    for (const child of value) list.push(copyWorkspace(child, packing, pending, seen));
+    return list;
+  }
+  const result: Record<string, unknown> = {};
+  seen.set(value, result);
+  for (const key of Object.keys(source)) if (key !== '__proto__') result[key] = copyWorkspace(source[key], packing, pending, seen);
+  return result;
+}
+export async function packWorkspace(value: unknown): Promise<unknown> {
+  const pending: Promise<void>[] = [];
+  const result = copyWorkspace(value, true, pending);
+  if (pending.length) await Promise.all(pending);
+  return result;
 }
 export function unpackWorkspace(value: unknown): unknown {
-  if (value instanceof Blob) return value;
-  if (Array.isArray(value)) return value.map(unpackWorkspace);
-  if (value && typeof value === 'object') {
-    const object = value as Record<string, unknown>;
-    if (object.__hmgObjectUrl instanceof Blob) {
-      const url = URL.createObjectURL(object.__hmgObjectUrl); packedUrls.set(url, object.__hmgObjectUrl); return url;
-    }
-    return Object.fromEntries(Object.entries(object).map(([key, child]) => [key, unpackWorkspace(child)]));
-  }
-  return value;
+  return copyWorkspace(value, false, []);
 }

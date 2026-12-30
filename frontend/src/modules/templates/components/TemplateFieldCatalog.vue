@@ -111,7 +111,7 @@ const localRecords = shallowRef(templateRecords.value.slice());
 const loading = ref(connected || props.creating);
 const failed = ref(false);
 const missingDraft = computed(() => Boolean(draftId && !editingDraft.value && !loading.value && !failed.value));
-const kind = ref<Kind | undefined>(editingDraft.value?.kind);
+const kind = ref<Kind | undefined>(editingDraft.value?.kind ?? (kinds.includes(route.query.kind as Kind) ? route.query.kind as Kind : undefined));
 const regulationKey = ref<string | undefined>(
   editingDraft.value?.kind === 'VEHICLE' ? undefined : editingDraft.value?.regulation || undefined,
 );
@@ -400,7 +400,7 @@ async function saveDraft(submit = false) {
     saving.value = false;
   }
   Message.success(t(submit ? 'templateExport.submissionSaved' : 'templateExport.draftSaved'));
-  await router.push({ name: 'export-templates' });
+  await router.push({ name: 'export-templates', query: { kind: kind.value } });
 }
 
 const detailConfirmation = ref<'withdraw' | 'delete'>();
@@ -413,7 +413,7 @@ async function confirmDetailAction() {
     await changeExportTemplate(editingDraft.value, action);
     detailConfirmation.value = undefined; saved.value = true;
     Message.success(t(`templateExport.actionResult.${action}`));
-    if (action === 'delete') await router.push({ name: 'export-templates' });
+    if (action === 'delete') await router.push({ name: 'export-templates', query: { kind: kind.value } });
     else editingDraft.value = exportTemplateDrafts.value.find(row => row.id === draftId);
   } catch { Message.error(t('templateExport.actionFailed')); } finally { saving.value = false; }
 }
@@ -439,7 +439,7 @@ async function workflowChanged(binding:ApprovalBinding) {
  if(status)editingDraft.value.status=status.toUpperCase() as typeof editingDraft.value.status;
 }
 async function review(action: 'approve' | 'reject') {
-  if (!opinion.value.trim() || Array.from(opinion.value).length > 200) { approvalError.value = true; nextTick(() => document.getElementById('export-approval-opinion')?.focus()); return; }
+  if ((action === 'reject' && !opinion.value.trim()) || Array.from(opinion.value).length > 200) { approvalError.value = true; nextTick(() => document.getElementById('export-approval-opinion')?.focus()); return; }
   if (!reviewable.value || !editingDraft.value || saving.value) return;
   saving.value = true;
   try {
@@ -553,9 +553,9 @@ async function copyMarker(marker: string) {
 <template>
   <div class="catalog">
     <a-modal :visible="!!decision" :width="560" :title="t(decision === 'approve' ? 'sections.pass' : 'sections.reject')" :mask-closable="false" :esc-to-close="!saving" :closable="!saving" @cancel="!saving && (decision = undefined)">
-      <a-form :model="{ opinion }" layout="vertical"><a-form-item required :validate-status="approvalError ? 'error' : undefined" :help="approvalError ? t('sections.required') : undefined">
+      <a-form :model="{ opinion }" layout="vertical"><a-form-item :required="decision === 'reject'" :validate-status="approvalError ? 'error' : undefined" :help="approvalError ? t('sections.required') : undefined">
         <template #label><AppFieldLabel as="label" for="export-approval-opinion" :text="t(decision === 'approve' ? 'sections.note' : 'sections.rejectReason')" /></template>
-        <a-textarea v-model="opinion" :textarea-attrs="{id:'export-approval-opinion','aria-required':true,'aria-invalid':approvalError}" :max-length="200" show-word-limit :disabled="saving" :auto-size="{minRows:4,maxRows:8}" @input="approvalError = false" />
+        <a-textarea v-model="opinion" :textarea-attrs="{id:'export-approval-opinion','aria-required': decision === 'reject', 'aria-invalid': approvalError}" :max-length="200" show-word-limit :disabled="saving" :auto-size="{minRows:4,maxRows:8}" @input="approvalError = false" />
       </a-form-item></a-form>
       <template #footer><a-space><a-button class="app-btn-neutral" :disabled="saving" @click="decision = undefined">{{ t('sections.cancel') }}</a-button><a-button type="primary" :loading="saving" @click="decision && review(decision)">{{ t('designSystem.confirm') }}</a-button></a-space></template>
     </a-modal>

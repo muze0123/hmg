@@ -41,11 +41,14 @@ function approvedFixtureSource(target: DependencyRecord, template: TemplateRecor
   }
   return source;
 }
-export function initializeExecutionFixtures() {
+export function initializeExecutionFixtures(repairExamples?: () => void) {
 // All providers must be present even when the first page opened is technical materials.
 syncConfiguredVehicles();
 syncTechnicalSections();
 for (const module of ['testing', 'reports', 'certificates'] as const) syncExecutionSections(module);
+repairExamples?.();
+syncTechnicalSections();
+for (const module of ['testing', 'certificates'] as const) syncExecutionSections(module);
 // Distinct approved inputs make each regulation's reference relationship directly visible.
 for(const task of technicalTasks.filter(task=>task.project===REPORT_MERGE_EXAMPLE_PROJECT)) {
   const description=task.entries.find(entry=>entry.id===`${task.template}-field-3`);

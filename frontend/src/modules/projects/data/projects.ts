@@ -1,6 +1,6 @@
 import { PENDING_EXECUTION_EXAMPLES, pendingExampleTypes } from '../../task-execution/data/pendingExamples';
 import { MAIN_TASK_STATUSES, aggregateTaskStatus, type TaskStatus } from '../../../shared/taskLifecycle';
-import { reactive, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import { fixtureRegulationScope } from './regulationCatalog';
 import { sectionSeeds, ensureSectionSeeds, downstreamScenarios, scenarioTypes } from '../../sections/data/fixtures';
 
@@ -196,7 +196,7 @@ export function syncProjectApproval(record: Project) {
  *  数据层复核：仅审批中且当前用户为负责人可撤回（列表/详情入口已按身份收敛，此处防直达调用）。 */
 export function withdrawProject(id: string): boolean {
   const record = projects.value.find(task => task.id === id);
-  if (!record || projectStatus(record) !== 'reviewing' || record.owner !== MOCK_CURRENT_USER.name) return false;
+  if (!record || projectStatus(record) !== 'reviewing' || ![MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(record.owner)) return false;
   const time = nowText();
   record.status = 'active';
   record.executionRework = true;
@@ -217,7 +217,7 @@ export function withdrawProject(id: string): boolean {
  *    执行提交由执行抽屉把提交人记入处理人记录。 */
 export function decideProject(id: string, result: 'completed' | 'rejected', opinion: string): boolean {
   const record = projects.value.find(task => task.id === id);
-  if (!record || projectStatus(record) !== 'reviewing' || record.reviewer !== MOCK_CURRENT_USER.name) return false;
+  if (!record || projectStatus(record) !== 'reviewing' || ![MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(record.reviewer || '')) return false;
   const time = nowText();
   record.status = result;
   record.sectionApprovalReady = false;
@@ -318,6 +318,8 @@ function build(seedIndex: number, overrides: Partial<Project>): Project {
     updater: overrides.updater ?? '王建国',
     updatedAt: overrides.updatedAt ?? '2026-11-10 18:30:00',
     subTasks: overrides.subTasks ?? [],
+    regulationRegion: overrides.regulationRegion, regulationCountry: overrides.regulationCountry,
+    regulations: overrides.regulations, regulationReferences: overrides.regulationReferences,
     ...(overrides.description ? { description: overrides.description } : {}),
     ...(overrides.orchestrationId ? { orchestrationId: overrides.orchestrationId } : {}),
     ...(overrides.attachments ? { attachments: overrides.attachments } : {}),
@@ -667,6 +669,15 @@ for (const [index, scenario] of approvalScenarios.entries()) {
     { id: `${task.id}-vehicle-approve`, action: 'approve', actor: scenario.reviewer, time: '2026-12-10 09:30:00', taskCodes: ['vehicle'], taskName: task.name },
     { id: `${task.id}-review`, action: 'review', actor: scenario.owner, time: '2026-12-10 10:00:00', taskCodes: [], taskName: task.name, nextActor: scenario.reviewer },
   ];
+  // The main task waits for its own approval only after the vehicle section's separate approval.
+  const sectionId = `${task.id}-vehicle-section`;
+  const childDecision = task.history.find(event => event.id === `${task.id}-vehicle-approve`);
+  if (childDecision) childDecision.sourceId = `${task.id}-vehicle`;
+  task.history.splice(task.history.length - 1, 0, { id: `${task.id}-vehicle-section-approve`, sourceId: sectionId,
+    action: 'approve', actor: scenario.reviewer, time: '2026-12-10 09:45:00', taskCodes: ['vehicle'], taskName: task.name, comment: '车型配置分项核对通过' });
+  sectionSeeds.push({ id: sectionId, project: task.id, type: 'vehicle', status: 'completed', law: '',
+    start: '2026-12-08', end: '2026-12-15', actual: '2026-12-10', executor: scenario.owner, reviewer: scenario.reviewer,
+    entries: [], executionSubmitted: true });
   task.updatedAt = '2026-12-10 10:00:00';
   task.updater = scenario.owner;
   seeds.push(task);
@@ -759,4 +770,104 @@ for (const example of PENDING_EXECUTION_EXAMPLES) {
   }
   seeds.push(task);
 }
+
+// Stable ranges keep existing local tasks and their approval history intact on refresh.
+const taskBatches: { status: ProjectStatus; firstId: number; subject: string }[] = [
+  { status: 'pending', firstId: 9600, subject: '新车型准入核查' },
+  { status: 'submitting', firstId: 9612, subject: '年度认证资料准备' },
+  { status: 'active', firstId: 9624, subject: '选装配置一致性核查' },
+  { status: 'reviewing', firstId: 9636, subject: '量产车型配置复核' },
+  { status: 'completed', firstId: 9648, subject: '整车参数一致性验证' },
+  { status: 'rejected', firstId: 9660, subject: '改款车型参数复核' },
+  { status: 'withdrawn', firstId: 9672, subject: '车型变更影响评估' },
+  { status: 'voided', firstId: 9684, subject: '试制车型认证核查' },
+];
+const productLines = [
+  '纯电轿车', '插电混动轿车', '增程式轿车', '紧凑型 SUV', '中型 SUV', '纯电 SUV',
+  '混动 MPV', '纯电 MPV', '两厢轿车', '跨界旅行车', '四驱 SUV', '长续航轿车',
+];
+
+function buildStatusExample(batch: typeof taskBatches[number], product: string, index: number): Project {
+  const { status, firstId, subject } = batch;
+  const day = (offset: number) => `2026-12-${String(8 + index + offset).padStart(2, '0')}`;
+  const date = (offset: number, hour: string) => `${day(offset)} ${hour}:00`;
+  const identity = approvalScenarios[index % approvalScenarios.length]!;
+  const owner = status === 'reviewing' ? identity.owner : MOCK_CURRENT_USER.name;
+  const reviewer = status === 'reviewing' ? identity.reviewer : '李四';
+  const task = build(firstId + index - 1, {
+    name: product + subject, status, owner, reviewer, creator: '王五', brand: '', series: '', model: '',
+    description: `请核对${product}的适用法规、车型版本及配置参数，完成${subject}。`,
+    createdAt: date(0, '09:00'), deadline: `2027-01-${String(10 + index).padStart(2, '0')}`,
+  });
+  const log = (action: TaskHistoryEvent['action'], actor: string, time: string, detail: Partial<TaskHistoryEvent> = {}) => {
+    task.updater = actor;
+    task.updatedAt = time;
+    task.history ??= [];
+    task.history.push({ id: `${task.id}-${task.history.length}-${action}`, action, actor, time, taskCodes: [], taskName: task.name, ...detail });
+  };
+  log('create', task.creator, task.createdAt);
+  if (status === 'pending') return task;
+  // Platform closure before execution has no configured vehicle or downstream work.
+  if (status === 'withdrawn') {
+    task.withdrawal = { source: 'opendata', scope: 'task', actor: task.creator, time: date(1, '09:30'), reason: 'platformRecall', round: 1 };
+    log('withdraw', task.creator, task.withdrawal.time, { withdrawal: task.withdrawal, comment: '车型变更范围调整，撤回原任务。' });
+    return task;
+  }
+  if (status === 'voided') {
+    log('void', task.creator, date(1, '11:00'), { comment: '试制计划取消，终止本次认证核查。' });
+    return task;
+  }
+
+  const vehicle = index % 2 ? { brand: '品牌1', series: 'S1', model: 'M1' } : { brand: '品牌2', series: 'S3', model: 'M4' };
+  const scope = fixtureRegulationScope(task.id);
+  const config = { code: 'vehicle', target: task.deadline, template: 'TPL-1-3' };
+  const child: SubTask = { ...config, status: status === 'submitting' ? 'pending' : status === 'active' ? 'active' : 'completed', executor: owner, reviewer: '李四' };
+  Object.assign(task, vehicle);
+  task.subTasks = [child];
+  const snapshot = { vehicle, regulations: { region: scope.regulationRegion, country: scope.regulationCountry, laws: scope.regulations }, taskConfigs: [config] };
+  if (status === 'submitting') {
+    task.executionDraft = { ...vehicle, regulationRegion: scope.regulationRegion, regulationCountry: scope.regulationCountry,
+      regulations: scope.regulations, tasks: [{ ...config, enabled: true, executor: child.executor, reviewer: child.reviewer }] };
+    log('draft', owner, date(1, '10:00'), snapshot);
+    return task;
+  }
+  Object.assign(task, scope);
+  task.handledBy = [owner];
+  log('execute', owner, date(1, '10:00'), snapshot);
+  const sectionId = `${task.id}-vehicle-section`;
+  const section = { taskCodes: [child.code], sourceId: sectionId };
+  const execution = { taskCodes: [child.code], sourceId: `${task.id}-vehicle` };
+  sectionSeeds.push({ id: sectionId, project: task.id, type: 'vehicle', status: child.status, law: '',
+    start: day(1), end: child.target, actual: child.status === 'completed' ? day(3) : '',
+    executor: child.executor, reviewer: child.reviewer, entries: [], executionSubmitted: true });
+  log('create', owner, date(1, '10:00'), section);
+  log('execute', child.executor, date(1, '14:00'), section);
+  log('draft', child.executor, date(2, '09:00'), execution);
+  if (status === 'active') return task;
+
+  // A main review follows two independent approvals, for the execution and its section.
+  log('review', child.executor, date(2, '15:00'), { ...execution, nextActor: child.reviewer });
+  log('approve', child.reviewer, date(3, '09:00'), { ...execution, comment: '车型参数与配置表一致。' });
+  log('review', child.executor, date(3, '09:30'), { ...section, nextActor: child.reviewer });
+  log('approve', child.reviewer, date(3, '10:00'), { ...section, comment: '车型配置分项核对通过。' });
+  log('review', owner, date(3, '10:30'), { nextActor: reviewer });
+  task.sectionApprovalReady = status === 'reviewing';
+  if (status === 'rejected') {
+    log('reject', reviewer, date(4, '09:30'), { nextActor: owner, comment: '请复核改款车型的适用法规范围后重新提交。' });
+  } else if (status === 'completed') {
+    log('approve', reviewer, date(4, '10:00'), { comment: '适用法规及整车配置核对通过。' });
+    log('complete', reviewer, date(4, '10:00'));
+    task.actualEnd = day(4);
+    task.handledBy.push(reviewer);
+  }
+  return task;
+}
+export const TASK_STATUS_EXAMPLES = taskBatches.flatMap(batch => productLines.map((product, index) => buildStatusExample(batch, product, index)));
+seeds.push(...TASK_STATUS_EXAMPLES);
+
 export const projects = ref<Project[]>(seeds);
+/** Shared related-task choices: task number descending; preserve source record order. */
+export const relatedTaskOptions = computed(() => [...projects.value]
+  .sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true }))
+  .map(task => ({ value: task.id, label: `${task.id} · ${task.name}`, task })));
+

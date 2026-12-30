@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { fillTransfers } from '../../../app/practiceCatalog';
+import { PAGE_SIZES } from '../../../design/pagination';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Message, type TableColumnData } from '@arco-design/web-vue';
@@ -140,6 +142,8 @@ function applyFilters() {
     operator: draftFilters.value.operator.trim(),
     range: [...draftFilters.value.range],
   };
+  const {module, operator, range} = appliedFilters.value;
+  fillTransfers(store.activeTab,module,operator,range,filteredTasks.value.length);
   setPage(1);
 }
 
@@ -387,7 +391,7 @@ async function downloadErrorData(task: ImportTaskRecord) {
             </span>
           </template>
           <template #empty>
-            <a-empty :description="hasAppliedFilters ? t('taskCenter.empty.noMatch') : t('taskCenter.empty.noRecord')" />
+            <a-empty :description="hasAppliedFilters ? t('designSystem.listNoMatch') : t('designSystem.listEmpty')" />
           </template>
         </a-table>
       </div>
@@ -402,7 +406,7 @@ async function downloadErrorData(task: ImportTaskRecord) {
             :aria-label="t('taskCenter.pagination.pageSizeAria')"
             @update:model-value="pageSize = Number($event)"
           >
-            <a-option v-for="size in [10, 20, 50, 100, 200]" :key="size" :value="size">{{ t('taskCenter.pagination.perPage', { count: size }) }}</a-option>
+            <a-option v-for="size in PAGE_SIZES" :key="size" :value="size">{{ t('taskCenter.pagination.perPage', { count: size }) }}</a-option>
           </a-select>
           <button class="pagination-arrow" type="button" :disabled="page === 1" :aria-label="t('taskCenter.pagination.previous')" @click="setPage(page - 1)">
             <icon-left />

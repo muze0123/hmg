@@ -28,7 +28,7 @@ function vehicleRows() {
   const execution = vehicleRecords.value.find(task => task.projectId === props.project.id);
   if (!execution) return [];
   const template = execution.templateSnapshot ?? templateRecords.value.find(template => template.id === execution.template);
-  return [{ id: execution.id, type: 'vehicle' as const, law: '', externalReview: undefined as boolean | undefined,
+  return [{ id: execution.id, type: 'vehicle' as const, law: '',
     templateName: template ? `${template.name} · ${template.version}` : execution.template || '—',
     progress: configurationProgress(submittedFieldCount(execution.entries, execution.assignments, execution.status), template?.entries.length ?? 0),
     status: childDisplayStatus(props.project.id, execution.status), returnedFromReview: execution.returnedFromReview }];
@@ -46,7 +46,7 @@ const rows = computed(() => {
     const completed = !section.executionSubmitted ? 0 : execution
       ? submittedFieldCount(execution.entries, execution.assignments, execution.status) : entry.approval === 'completed' ? total : 0;
     const status = execution?.status ?? (entry.approval === 'completed' && section.executionSubmitted ? 'completed' : 'pending');
-    return { id: `${section.id}-${entry.id}`, type: section.type, law: entry.law, externalReview: entry.externalReview,
+    return { id: `${section.id}-${entry.id}`, type: section.type, law: entry.law,
       templateName: template ? `${template.name} · ${template.version}` : entry.template || '—',
       progress: configurationProgress(completed, total), status: childDisplayStatus(props.project.id, status), returnedFromReview: execution?.returnedFromReview };
   });
@@ -55,7 +55,6 @@ const rows = computed(() => {
   if (!props.section && props.project.subTasks.some(task => task.code === 'vehicle') && !dispatchedSections.value.some(section => section.type === 'vehicle')) result.unshift(...vehicleRows());
   return result;
 });
-const showExternalReview = computed(() => dispatchedSections.value.some(section => section.type === 'technical'));
 const templateLabel = computed(() => props.section ? t(`sectionExecution.templates.${props.section.type}`) : t('executionTable.template'));
 function progressText(value: { completed: number; total: number; percent: number }) {
   return `${value.completed}/${value.total} · ${formatPercentage(value.percent)}`;
@@ -70,12 +69,10 @@ function progressText(value: { completed: number; total: number; percent: number
         <thead><tr>
           <th v-if="!section" scope="col">{{ t('sections.sectionType') }}</th>
           <th scope="col">{{ t('sections.law') }}</th><th scope="col">{{ templateLabel }}</th>
-          <th v-if="showExternalReview" scope="col">{{ t('sectionExecution.externalReview') }}</th>
           <th scope="col">{{ t('sectionDetail.entryProgress') }}</th><th scope="col">{{ t('sectionDetail.entryStatus') }}</th>
         </tr></thead>
         <tbody><tr v-for="row in rows" :key="row.id">
           <td v-if="!section">{{ t(`sections.${row.type}`) }}</td><td>{{ row.law || '—' }}</td><td>{{ row.templateName }}</td>
-          <td v-if="showExternalReview">{{ row.type !== 'technical' || row.externalReview === undefined ? '—' : row.externalReview ? t('sections.yes') : t('sections.no') }}</td>
           <td><div class="subtask-progress"><a-progress :percent="row.progress.percent / 100" :stroke-width="12" :show-text="false" :aria-label="`${t('sectionDetail.entryProgress')} ${progressText(row.progress)}`" /><span>{{ progressText(row.progress) }}</span></div></td>
           <td><AppStatusTag :role="statusRole(childDisplayStatus(project.id, row.status), 'sections')" :label="isReturnedForRevision(project.id, row.status, row.returnedFromReview) ? t('taskWithdrawal.reworkStatus') : t(`taskStatus.${childDisplayStatus(project.id, row.status)}`)" /></td>
         </tr></tbody>

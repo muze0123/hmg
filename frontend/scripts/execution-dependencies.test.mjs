@@ -124,3 +124,47 @@ test('rework started by a source round only fires once per source round and mark
  invalidateDependents(source);
  assert.equal(dependent.approvalRound,2);
 });
+
+test('restored and late-created tasks resolve missing pins from unique issued sources in every dependency layer', () => {
+  for (const [kind,field,downstream] of [['vehicle','refVehicle','technical'],['technical','refTechnical','testing'],['testing','refTesting','report'],['report','refReport','certificate']]) {
+    const rows=[];
+    registerDependencyProvider(kind,{rows:()=>rows,reset:()=>{}});
+    const upstream=template(`LATE-${kind}`,kind,{version:'V1.2.0'});
+    const child=record(`LATE-${downstream}`,template(`LATE-TARGET-${kind}`,downstream,{[field]:upstream.id}),{project:'PROJ-9305',status:'pending'});
+    assert.deepEqual(pendingDependencies(child),[field]);
+    rows.push(record(`LATE-SOURCE-${kind}`,upstream,{project:'PROJ-9305'}));
+    const before=JSON.stringify(child);
+    assert.deepEqual(pendingDependencies(child),[]);
+    assert.deepEqual(dependencySources(child,field).map(row=>row.id),[`LATE-SOURCE-${kind}`]);
+    assert.equal(JSON.stringify(child),before,'read must not rewrite issued snapshots');
+    rows[0].status='reviewing';assert.deepEqual(pendingDependencies(child),[field]);
+    rows[0].status='completed';rows.push({...rows[0],id:'DUPLICATE'});
+    assert.deepEqual(pendingDependencies(child),[field],'ambiguous bindings must remain blocked');
+  }
+});
+
+test('legacy template display names resolve through the issued snapshot without matching unrelated template names', () => {
+  const tpl=template('LEGACY-ID','vehicle',{name:'已审批车型配置模版'});
+  const upstream=record('LEGACY-VEHICLE',tpl,{template:tpl.name,project:'PROJ-9305'});
+  registerDependencyProvider('vehicle',{rows:()=>[upstream],reset:()=>{}});
+  const child=record('LEGACY-TECH',snapshotReferences(template('LEGACY-TECH-TPL','technical',{refVehicle:tpl.id}),[tpl]),{project:'PROJ-9305',status:'pending'});
+  assert.deepEqual(pendingDependencies(child),[]);
+  delete upstream.version;assert.deepEqual(pendingDependencies(child),[],'issued snapshot supplies a missing legacy version');
+  upstream.template='ANOTHER-ID';assert.deepEqual(pendingDependencies(child),['refVehicle']);
+});
+
+test('completed but incompatible sources report binding problems instead of unapproved status', async () => {
+  const {dependencyProblems}=await import('../src/shared/executionDependencies.ts');
+  const tpl=template('ACTUAL-VEHICLE','vehicle',{name:'实际车型模版'});
+  const source=record('ACTUAL',tpl,{project:'PROJ-9305'});
+  registerDependencyProvider('vehicle',{rows:()=>[source],reset:()=>{}});
+  const expected=template('EXPECTED-VEHICLE','vehicle',{name:'预期车型模版'});
+  const child=record('BOUND-TECH',snapshotReferences(template('BOUND-TECH-TPL','technical',{refVehicle:expected.id}),[expected]),{project:'PROJ-9305',status:'pending'});
+  assert.equal(dependencyProblems(child)[0].reason,'template');
+  assert.match(dependencyProblems(child)[0].actual,/实际车型模版/);
+  child.templateSnapshot.refVehicle=tpl.id;child.templateSnapshot.referenceSnapshots.refVehicle={...tpl,version:'V2'};
+  assert.equal(dependencyProblems(child)[0].reason,'version');
+  assert.deepEqual(pendingDependencies(child),['refVehicle']);
+  child.templateSnapshot.referenceSnapshots.refVehicle=tpl;
+  assert.deepEqual(pendingDependencies(child),[]);
+});

@@ -1,11 +1,11 @@
-import { reactive, watch } from 'vue';
+import { computed, reactive, watch } from 'vue';
 import { vehicleRecords } from '../../vehicle/data/vehicle';
 import { items } from '../../sections/data/items';
 import { technicalTasks, syncTechnicalSections } from '../../technical/data/technical';
 import { executionRecords, syncExecutionSections } from './workspace';
 import { MOCK_CURRENT_USER, people, projects, syncProjectApproval } from '../../projects/data/projects';
 import { childLocked, mainTaskClosed, requireTaskAvailable } from '../../projects/data/suspension';
-import { appendReview, executionTransaction, invalidateDependents, registerExecutionState, registerDependencyProvider, dependencySources, pendingDependencies, REFERENCE_FIELDS, type DependencyRecord } from '../../../shared/executionDependencies';
+import { appendReview, executionTransaction, invalidateDependents, registerExecutionState, registerDependencyProvider, dependencySources, dependencyProblems, type DependencyProblem, pendingDependencies, REFERENCE_FIELDS, type DependencyRecord } from '../../../shared/executionDependencies';
 import { richHasContent } from '../utils/richText';
 import { partCatalogSeed } from './parts';
 import type { Entry, Vehicle } from '../../vehicle/data/vehicle';
@@ -36,6 +36,27 @@ const typeOf = (module: Module) => module === 'testing' ? 'test' : module === 'r
 const now = () => new Date().toLocaleString('sv-SE');
 const nameOf = (id: string) => id==='demo-wang'?'王建国':id.startsWith('local-')?id.slice(6):id === MOCK_CURRENT_USER.accountId ? MOCK_CURRENT_USER.name : id === 'section-executor' ? people[0]! : id === 'section-reviewer' ? people[1]! : id;
 export const children = (module: Module): Child[] => module === 'technical' ? technicalTasks : executionRecords[module];
+const indexes = new Map<Module, ReturnType<typeof makeIndex>>();
+function makeIndex(module: Module) {
+  return computed(() => {
+    const byId = new Map<string,Child>();
+    const bySection = new Map<string,Child[]>();
+    for (const child of children(module)) {
+      byId.set(child.id,child);
+      if (!child.sectionItemId) continue;
+      const rows = bySection.get(child.sectionItemId) || [];
+      rows.push(child);
+      bySection.set(child.sectionItemId,rows);
+    }
+    return { byId, bySection };
+  });
+}
+function indexFor(module: Module) {
+  if (!indexes.has(module)) indexes.set(module,makeIndex(module));
+  return indexes.get(module)!.value;
+}
+const sectionIndex = computed(() => new Map(items.map(row=>[row.id,row])));
+const projectIndex = computed(() => new Map(projects.value.map(row=>[row.id,row])));
 function validSavedFormat(entry: Entry) { return entry.values.every(value=>!value.trim() || (entry.format==='number'?Number.isFinite(Number(value)):entry.format==='table'?value.split('\n').every(row=>row.split('\t').length===entry.columns?.length):true)); }
 // Approval evidence contains the source fields and pinned reference chain, never the source's
 // own project payload or accumulated submission history (which would grow recursively).
@@ -53,11 +74,11 @@ export function mergedFieldKey(child: Child, entry: Entry) {
   // No name-based fallback: unregistered fields remain distinct.
   return JSON.stringify([schema?.fieldIdentifier || entry.id || `${child.id}:${child.entries.indexOf(entry)}`, schema?.meaning || '', entry.format, schema?.unit || '', schema?.applicability || '', entry.columns || [], entry.partsCertificate || '', ...(['vehicle','technical','testing','report'] as const).map(kind => schema?.[kind] ? [schema[kind], child.templateSnapshot?.[`ref${kind[0]!.toUpperCase()}${kind.slice(1)}` as 'refVehicle'] || '', child.templateSnapshot?.referenceSnapshots?.[`ref${kind[0]!.toUpperCase()}${kind.slice(1)}` as 'refVehicle']?.version || ''] : [])]);
 }
-export function ensureSections(module: Module) {
+export function ensureSections(module: Module, addedEntries?: ReadonlySet<string>) {
   syncTechnicalSections(); for (const kind of ['testing','reports','certificates'] as const) syncExecutionSections(kind);
   for (const section of items.filter(item => item.type === typeOf(module) && item.executionSubmitted)) {
     const key = `${module}:${section.id}`;
-    const rows = children(module).filter(row => row.sectionItemId === section.id);
+    const rows = (indexFor(module).bySection.get(section.id) || []);
     for(const row of rows){row.owner=row.executor=nameOf(section.executor);row.reviewer=nameOf(section.reviewer);for(const group of row.assignments || [])group.owner=nameOf(section.tagOwners?.[group.tag] || section.executor);}
     if (initialized.has(key)) continue;
     if (!rows.length) continue;
@@ -73,6 +94,17 @@ export function ensureSections(module: Module) {
       }
     }
     const saved = stored.data?.[key];
+    // Only attach newly restored fixture laws. Keep all stored values, revisions and existing sources.
+    if (saved && addedEntries?.size) {
+      const added = new Set(rows.filter(row => row.sectionEntryId && addedEntries.has(row.sectionEntryId)).map(row => row.id));
+      for (const field of fields) {
+        const sources = field.sources.filter(source => added.has(source.child));
+        if (!sources.length) continue;
+        const existing = saved.fields.find(candidate => candidate.key === field.key);
+        if (existing) existing.sources.push(...sources.filter(source => !existing.sources.some(old => old.child === source.child)));
+        else saved.fields.push({ ...field, entry: { ...field.entry, id: `merged-${saved.fields.length + 1}` }, sources });
+      }
+    }
     // Execution bindings are pinned at issuance; a changed configuration never changes an existing field set.
     data[key] = saved || { fields };
     data[key]!.rowIds ??= Array.from({length:Math.max(1,...data[key]!.fields.map(field=>field.entry.values.length))},(_,index)=>index===0?'shared-value':`shared-value-${index+1}`);
@@ -85,22 +117,22 @@ export function ensureSections(module: Module) {
       if (!row.submissionHistory?.length && snapshots[row.id]) row.submissionHistory=[{round:row.approvalRound || 1, entries:clone(snapshots[row.id]!.entries),references:clone(snapshots[row.id]!.references),time:row.executedAt || row.createdAt || ''}];
     }
     if (stored.sections?.[section.id]) Object.assign(section, stored.sections[section.id]);
-    const parent=projects.value.find(project=>project.id===section.project);const sub=parent?.subTasks.find(sub=>sub.code===(module==='reports'?'report':module==='certificates'?'certificate':module));if(sub)sub.status=section.status;
+    const parent=projectIndex.value.get(section.project);const sub=parent?.subTasks.find(sub=>sub.code===(module==='reports'?'report':module==='certificates'?'certificate':module));if(sub)sub.status=section.status;
     for(const row of rows)baseline.set(row.id,signature(row));
     initialized.add(key);
   }
 }
-export function fieldsFor(module: Module, section: string) { ensureSections(module); return data[`${module}:${section}`]?.fields || []; }
-export function locks(module: Module, field: MergedField) { return field.sources.filter(source => children(module).some(row => row.id === source.child && ['reviewing','completed'].includes(row.status))); }
+export function fieldsFor(module: Module, section: string) { if (!initialized.has(`${module}:${section}`)) ensureSections(module); return data[`${module}:${section}`]?.fields || []; }
+export function locks(module: Module, field: MergedField) { return field.sources.filter(source => ['reviewing','completed'].includes(indexFor(module).byId.get(source.child)?.status || '')); }
 export function isReferenceField(module:Module,field:MergedField) {
-  return field.sources.some(source=>{const schema=children(module).find(row=>row.id===source.child)?.templateSnapshot?.entries.find(entry=>entry.id===source.field);return !!schema && (['vehicle','technical','testing','report'] as const).some(kind=>!!schema[kind]);});
+  return field.sources.some(source=>{const schema=indexFor(module).byId.get(source.child)?.templateSnapshot?.entries.find(entry=>entry.id===source.field);return !!schema && (['vehicle','technical','testing','report'] as const).some(kind=>!!schema[kind]);});
 }
 export function mappedValue(module: Module, field: MergedField, live = false): Entry {
   const entry = clone(field.entry);
-  const source = field.sources[0]; const row = children(module).find(row => row.id === source?.child);
+  const source = field.sources[0]; const row = indexFor(module).byId.get(source?.child || '');
   const schema = row?.templateSnapshot?.entries.find(entry => entry.id === source?.field);
   const kind = (['vehicle','technical','testing','report'] as const).find(kind => schema?.[kind]);
-  const locked=field.sources.find(source=>children(module).some(row=>row.id===source.child && ['reviewing','completed'].includes(row.status)));
+  const locked=field.sources.find(source=>['reviewing','completed'].includes(indexFor(module).byId.get(source.child)?.status || ''));
   if (!live && locked && snapshots[locked.child]) {
     const pinned=snapshots[locked.child]!.entries.find(entry=>entry.id===locked.field);
     if(pinned){const result={...clone(pinned),id:field.entry.id};if(kind && !result.referenceTaskId){const ref=`ref${kind[0]!.toUpperCase()}${kind.slice(1)}` as 'refVehicle';result.referenceTaskId=snapshots[locked.child]!.references?.[ref]?.[0]?.id || '__reference_snapshot__';}return result;}
@@ -129,8 +161,8 @@ export function refreshProjections(module: Module) {
   for (const row of children(module)) if (row.sectionItemId) { row.entries = legalEntries(module, row); if(!['reviewing','completed'].includes(row.status)) row.rowIds=clone(data[`${module}:${row.sectionItemId}`]?.rowIds || ['shared-value']); }
 }
 export function sectionStatus(module: Module, id: string): Child['status'] {
-  const section = items.find(section => section.id === id)!;
-  const rows = children(module).filter(row => row.sectionItemId === id);
+  const section = sectionIndex.value.get(id)!;
+  const rows = (indexFor(module).bySection.get(id) || []);
   if (section.status === 'voided' || section.status === 'withdrawn') return section.status;
   if (rows.length && rows.every(row => row.status === 'completed')) return 'completed';
   if(data[`${module}:${id}`]?.savedAt)return 'active';
@@ -140,9 +172,9 @@ export function sectionStatus(module: Module, id: string): Child['status'] {
 export function sectionRows(module: Module) {
   ensureSections(module);
   return items.filter(section => section.type === typeOf(module) && section.executionSubmitted).flatMap(section => {
-    const rows = children(module).filter(row => row.sectionItemId === section.id); if (!rows.length) return [];
+    const rows = (indexFor(module).bySection.get(section.id) || []); if (!rows.length) return [];
     const all = rows.flatMap(row => legalEntries(module, row)); const done = all.filter(fieldComplete).length;
-    return [{ ...rows[0]!, id: section.id, name: projects.value.find(project => project.id === section.project)?.name || section.name, regulation: rows.map(row => row.regulation).join('、'), status: sectionStatus(module, section.id), progress: `${done}/${all.length} (${all.length ? Number((done / all.length * 100).toFixed(2)) : 0}%)`, reviewSummary: `${rows.filter(row => row.status === 'reviewing').length}/${rows.filter(row => row.status === 'rejected').length}` }];
+    return [{ ...rows[0]!, id: section.id, name: projectIndex.value.get(section.project)?.name || section.name, regulation: rows.map(row => row.regulation).join('、'), status: sectionStatus(module, section.id), progress: `${done}/${all.length} (${all.length ? Number((done / all.length * 100).toFixed(2)) : 0}%)`, reviewSummary: `${rows.filter(row => row.status === 'reviewing').length}/${rows.filter(row => row.status === 'rejected').length}` }];
   });
 }
 function persist() {
@@ -160,24 +192,19 @@ function persist() {
 }
 
 export function sectionCanFill(module: Module, id: string) {
-  const rows = children(module).filter(row => row.sectionItemId === id);
-  return rows.length > 0 && !rows.some(row => childLocked(row.project, row.status) || mainTaskClosed(row.project)) && !['completed','voided','withdrawn'].includes(sectionStatus(module,id)) && (module === 'testing' || !rows.some(row => pendingDependencies(row).length));
+  const rows = (indexFor(module).bySection.get(id) || []);
+  return rows.length > 0 && !rows.some(row => childLocked(row.project, row.status) || mainTaskClosed(row.project)) && !['completed','voided','withdrawn'].includes(sectionStatus(module,id));
 }
 /** 分项【执行】入口恒在（2026-12-25 用户裁决）：不可填写时给出结构化原因，供列表禁用 title 与详情警示条使用。 */
-export function sectionBlockedReason(module: Module, id: string): { kind: 'identity' | 'upstream' | 'closed' | 'fields' | 'paused'; sources?: string[] } | undefined {
-  const rows = children(module).filter(row => row.sectionItemId === id);
+export function sectionBlockedReason(module: Module, id: string): { kind: 'identity' | 'upstream' | 'closed' | 'fields' | 'paused'; sources?: string[]; problems?: (DependencyProblem & {law:string})[] } | undefined {
+  const rows = (indexFor(module).bySection.get(id) || []);
   if (!rows.length) return { kind: 'paused' };
   if (rows.some(row => childLocked(row.project, row.status) || mainTaskClosed(row.project))) return { kind: 'paused' };
   if (['completed','voided','withdrawn'].includes(sectionStatus(module, id))) return { kind: 'closed' };
-  const section = items.find(item => item.id === id);
+  const section = sectionIndex.value.get(id);
   const sectionOwner = section?.executor || '';
   const mine = (tag?: string) => [MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(nameOf((tag && section?.tagOwners?.[tag]) || sectionOwner));
   if (!fieldsFor(module, id).some(field => field.entry.format !== 'ordered' && !isReferenceField(module, field) && !locks(module, field).length && mine(field.entry.tag))) return { kind: 'identity' };
-  const pending = (module === 'testing') ? [] : rows.flatMap(row => pendingDependencies(row)).filter((v, i, a) => a.indexOf(v) === i);
-  if (pending.length) {
-    const sources = [...new Set(rows.flatMap(row => REFERENCE_FIELDS.filter(field => pendingDependencies(row).includes(field)).map(field => moduleOf(field))))];
-    return { kind: 'upstream', sources: sources.filter(Boolean) as string[] };
-  }
   if (!sectionCanFill(module, id)) return { kind: 'paused' };
   return undefined;
 }
@@ -186,14 +213,14 @@ function moduleOf(field: 'refVehicle' | 'refTechnical' | 'refTesting' | 'refRepo
 }
 export function sectionHasEditableFields(module: Module, id: string) {
   if(!sectionCanFill(module,id)) return false;
-  const section=items.find(item=>item.id===id);
+  const section=sectionIndex.value.get(id);
   return !!section && fieldsFor(module,id).some(field=>field.entry.format!=='ordered' && !isReferenceField(module,field) && !locks(module,field).length && [MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(nameOf(section.tagOwners?.[field.entry.tag] || section.executor)));
 }
 /** Actionable work only; optional withdrawal is not a pending obligation. */
 export function legalNeedsAttention(module: Module, id: string) {
-  const row=children(module).find(row=>row.id===id);
+  const row=indexFor(module).byId.get(id);
   if(!row || childLocked(row.project,row.status) || mainTaskClosed(row.project) || ['completed','voided'].includes(row.status)) return false;
-  const section=items.find(item=>item.id===row.sectionItemId);
+  const section=sectionIndex.value.get(row.sectionItemId || '');
   if(!section || ['withdrawn','voided'].includes(section.status)) return false;
   if(row.status==='reviewing') return [MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(row.reviewer);
   if(legalSubmitReady(module,id)) return true;
@@ -202,22 +229,26 @@ export function legalNeedsAttention(module: Module, id: string) {
 }
 export function sectionDraft(module: Module, id: string): Vehicle | undefined {
   const first = children(module).find(row => row.sectionItemId === id); if (!first) return;
-  const section = items.find(section => section.id === id)!;
+  const section = sectionIndex.value.get(id)!;
   const record: Vehicle = { ...clone(first), id, entries: fieldsFor(module,id).map(field => mappedValue(module,field)), rowIds: clone(data[`${module}:${id}`]?.rowIds || ['shared-value']), status: sectionStatus(module,id), approvedReferenceSources: undefined };
   const tags = [...new Set(record.entries.map(entry => entry.tag))];
   record.assignments = tags.map(tag => ({ tag, label: first.assignments?.find(group=>group.tag===tag)?.label || tag, reason: '', owner: nameOf(section.tagOwners?.[tag] || section.executor), status: record.status==='completed'?'submitted':'pending' }));
   return record;
 }
+export function canChangeParameterGroups(module:Module, id:string) {
+  const section = sectionIndex.value.get(id);
+  return !!section && !fieldsFor(module,id).some(field=>locks(module,field).length || ![MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(nameOf(section.tagOwners?.[field.entry.tag] || section.executor)));
+}
 function saveSectionValuesInternal(module: Module, id: string, draft: Vehicle, revisions: Record<string, number>) {
   requireFreshStore();
-  if (!sectionCanFill(module,id)) throw new Error('当前分项不可填写，请检查主任务状态与上游审批结果。');
-  const section = items.find(section => section.id === id)!;
+  if (!sectionCanFill(module,id)) throw new Error('当前分项不可填写，请检查主任务与分项状态。');
+  const section = sectionIndex.value.get(id)!;
   if (!children(module).some(row=>row.sectionItemId===id && ([MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(row.owner) || row.assignments?.some(group=>[MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(group.owner))))) throw new Error('当前用户无填写权限。');
   const groupIds=draft.rowIds || [];
   if(!groupIds.length || new Set(groupIds).size!==groupIds.length) throw new Error('参数组标识无效。');
   const structureChanged=JSON.stringify(groupIds)!==JSON.stringify(data[`${module}:${id}`]!.rowIds);
   if(structureChanged && fieldsFor(module,id).some(field=>revisions[field.key]!==field.revision)) throw new Error('字段已被其他页面保存，请刷新后重试。');
-  if(structureChanged && fieldsFor(module,id).some(field=>locks(module,field).length || ![MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(nameOf(section.tagOwners?.[field.entry.tag] || section.executor)))) throw new Error('存在已锁定或非本人负责的字段，不能调整参数组。');
+  if(structureChanged && !canChangeParameterGroups(module,id)) throw new Error('存在已锁定或非本人负责的字段，不能调整参数组。');
   const updates: { field: MergedField; entry: Entry }[] = [];
   for (const field of fieldsFor(module,id)) {
     const entry = draft.entries.find(entry => entry.id === field.entry.id); if (!entry) continue;
@@ -226,13 +257,15 @@ function saveSectionValuesInternal(module: Module, id: string, draft: Vehicle, r
     if (![MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(owner)) throw new Error('部分字段不属于当前填写负责人。');
     if (locks(module,field).length || (mappedValue(module,field).referenceTaskId && JSON.stringify(entry.values)!==JSON.stringify(mappedValue(module,field).values))) throw new Error('字段已由关联法规共同锁定或属于引用字段，请刷新后重试。');
     if (revisions[field.key] !== field.revision) throw new Error('字段已被其他页面保存，请刷新后重试。');
-    if (!isReferenceField(module,field) && entry.values.length!==groupIds.length) throw new Error('字段参数与参数组数量不一致。');
-    if (!validSavedFormat(entry)) throw new Error('已填写字段的格式不正确。');
-    if (module==='technical' && field.sources.some(source=>source.field===(children(module).find(row=>row.id===source.child) as {referenceEntryId?:string})?.referenceEntryId) && entry.values.some(value=>value.trim() && Number(value)<=0)) throw new Error('整备质量必须大于零。');
+    if (!isReferenceField(module,field)) {
+      if (entry.values.length!==groupIds.length) throw new Error('字段参数与参数组数量不一致。');
+      // Drafts can be incomplete. Validate the entered values against the issued field schema.
+      if (!validSavedFormat({...field.entry,values:entry.values})) throw new Error('已填写字段的格式不正确。');
+    }
     updates.push({ field, entry });
   }
   for (const {field,entry} of updates) { field.entry.values = clone(entry.values); field.entry.partId = entry.partId; field.revision++; }
-  const parent=projects.value.find(project=>project.id===section.project);if(parent){parent.history ??=[];parent.history.push({id:crypto.randomUUID(),action:'draft',actor:MOCK_CURRENT_USER.name,time:now(),sourceId:id,taskCodes:[module==='reports'?'report':module==='certificates'?'certificate':module]});}
+  const parent=projectIndex.value.get(section.project);if(parent){parent.history ??=[];parent.history.push({id:crypto.randomUUID(),action:'draft',actor:MOCK_CURRENT_USER.name,time:now(),sourceId:id,taskCodes:[module==='reports'?'report':module==='certificates'?'certificate':module]});}
   for(const row of children(module).filter(row=>row.sectionItemId===id))if(parent)row.sourceProject=clone(parent);
   data[`${module}:${id}`]!.rowIds=clone(groupIds);
   data[`${module}:${id}`]!.savedAt=now();
@@ -262,13 +295,15 @@ function legalActionInternal(module: Module, id: string, action: 'submit'|'withd
   requireTaskAvailable(row.project,row.status);
   const section = items.find(section=>section.id===row.sectionItemId);
   if (mainTaskClosed(row.project) || !section || ['voided','withdrawn'].includes(section.status) || row.status==='voided') throw new Error('当前任务仅可查看。');
-  const participant = row.owner === MOCK_CURRENT_USER.name || row.assignments?.some(group => [MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(group.owner));
+  const participant = [MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(row.owner) || row.assignments?.some(group => [MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(group.owner));
   if (action === 'submit') {
-    if (!participant || row.status!=='submitting') throw new Error('当前法规尚未处于待提交状态，请先在分项任务保存完整参数并满足上游审批条件。');
+    if (!participant) throw new Error('当前用户无提交权限。');
+    if (!['pending','active','submitting'].includes(row.status)) throw new Error('当前法规状态不可提交，请先保存最新填写内容。');
+    if (!row.hasSavedParameters && !data[`${module}:${row.sectionItemId}`]?.savedAt) throw new Error('请先在分项任务保存本法规的填写内容。');
     const live = {...row,status:'active' as const,approvedReferenceSources:undefined};
     if (pendingDependencies(live).length) throw new Error('上游引用尚未全部审批通过，暂不可提交。');
     const entries = fieldsFor(module,row.sectionItemId!).flatMap(field => { const source = field.sources.find(source => source.child === id); return source ? [{...mappedValue(module,field),id:source.field}] : []; });
-    if (!entries.length || !entries.every(fieldComplete)) throw new Error('当前法规的必填字段尚未全部填写保存，请到分项任务完成填写。');
+    if (!entries.length || !legalParametersComplete(module,row)) throw new Error('当前法规的必填字段尚未全部填写保存，请到分项任务完成填写。');
     const references: Vehicle['approvedReferenceSources'] = {};
     for (const ref of REFERENCE_FIELDS) if (row.templateSnapshot?.[ref]) references[ref] = dependencySources(live,ref).map(referenceEvidence);
     row.submissionHistory = [...(row.submissionHistory || []), {round:row.approvalRound || 1, entries:clone(entries), references:clone(references), time:now()}];
@@ -280,7 +315,8 @@ function legalActionInternal(module: Module, id: string, action: 'submit'|'withd
     if (action === 'withdraw') { if (!participant) throw new Error('只有填写负责人可以撤回。'); row.status = 'withdrawn'; row.returnedFromReview = true; row.approvalRound = (row.approvalRound || 1) + 1; }
     else {
       if (![MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(row.reviewer)) throw new Error('仅审批人可处理。');
-      if (!opinion.trim() || Array.from(opinion).length>200) throw new Error('请填写不超过200字的审批意见。');
+      if (action === 'reject' && !opinion.trim()) throw new Error('请填写驳回理由。');
+      if (Array.from(opinion).length > 200) throw new Error('审批意见或驳回理由不能超过200字。');
       row.status = action === 'approve' ? 'completed' : 'rejected'; row.reviewedAt = now(); row.actual = action === 'approve' ? now().slice(0,10) : '';
       appendReview(row,{actor:MOCK_CURRENT_USER.name,result:row.status,opinion,time:now()});
     }
@@ -329,13 +365,13 @@ for (const module of ['technical','testing','reports','certificates'] as const) 
 
 /** Shared workspace backups include central values; legal rows are only read projections. */
 export function captureSectionWorkspace() { return {data,snapshots}; }
-export function restoreSectionWorkspace(value?: unknown) {
+export function restoreSectionWorkspace(value?: unknown, addedEntries?: ReadonlySet<string>) {
   const next=value as {data?:Record<string,SectionData>;snapshots?:Record<string,Evidence>} | undefined;
   initialized.clear();baseline.clear();changedSections.clear();for(const key of Object.keys(data))delete data[key];for(const key of Object.keys(snapshots))delete snapshots[key];
   stored={data:next?.data || {},snapshots:next?.snapshots || {}};
-  for(const key of Object.keys(stored.data || {}))changedSections.add(key);
+  // IndexedDB holds restored rows. Only journal subsequent changes in localStorage.
   persistedRaw=localStorage.getItem(storageKey);
-  for(const module of ['technical','testing','reports','certificates'] as const){ensureSections(module);refreshProjections(module);}
+  for(const module of ['technical','testing','reports','certificates'] as const){ensureSections(module, addedEntries);refreshProjections(module);}
 }
 
 export function captureProjectExecution(project:string) {
@@ -363,14 +399,14 @@ export function recalculateLegalStates(module:Module){
   }
 }
 export function legalSubmitReady(module:Module,id:string) {
-  const row=children(module).find(row=>row.id===id);if(!row || row.status!=='submitting' || mainTaskClosed(row.project) || childLocked(row.project,row.status))return false;
+  const row=indexFor(module).byId.get(id);if(!row || row.status!=='submitting' || mainTaskClosed(row.project) || childLocked(row.project,row.status))return false;
   const section=items.find(section=>section.id===row.sectionItemId);if(!section || ['withdrawn','voided'].includes(section.status))return false;
   if(![MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(row.owner) && !row.assignments?.some(group=>[MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId].includes(group.owner)))return false;
   return legalBusinessReady(module,row);
 }
 export function legalSubmitBlockedReason(module:Module,id:string){
-  const row=children(module).find(row=>row.id===id);
-  if(!row || !row.hasSavedParameters || ['pending','rejected','withdrawn'].includes(row.status))return 'mergedExecution.saveBeforeSubmit';
+  const row=indexFor(module).byId.get(id);
+  if(!row || ['rejected','withdrawn'].includes(row.status) || (!row.hasSavedParameters && !data[`${module}:${row.sectionItemId}`]?.savedAt))return 'mergedExecution.saveBeforeSubmit';
   if(!legalParametersComplete(module,row))return 'mergedExecution.incompleteBeforeSubmit';
   if(pendingDependencies({...row,status:'active',approvedReferenceSources:undefined}).length)return 'mergedExecution.upstreamBeforeSubmit';
   return 'mergedExecution.submitBlocked';

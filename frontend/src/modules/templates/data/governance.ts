@@ -21,7 +21,7 @@ export function templateDependencies(target: TemplateRecord): TemplateDependency
   for (const set of sets) for (const record of set.rows) {
     if (record.template === target.id || REFERENCE_FIELDS.some(field => record.templateSnapshot?.[field] === target.id)) result.push({ id: record.id, name: record.name, path: `${set.path}/${record.id}` });
   }
-  for (const usage of usageRecords) if (usage.templateId === target.id) result.push({ id: usage.id, name: usage.taskName, path: '/templates/usage' });
+  for (const usage of usageRecords.value) if (usage.templateId === target.id) result.push({ id: usage.id, name: usage.taskName, path: '/templates/usage' });
   return [...new Map(result.map(row => [row.id, row])).values()];
 }
 export function templateDeletable(row: TemplateRecord) {

@@ -139,8 +139,8 @@ public class ApprovalFlowService {
   } else if ("withdraw".equals(input.action())) operation = "withdraw";
   else {
    if (input.taskId() == null || input.taskId().isBlank()) bad("An active workflow task is required");
-   if (Set.of("approve", "reject", "transfer").contains(input.action()) && (input.comment() == null || input.comment().isBlank()))
-    bad("An approval opinion or transfer reason is required");
+   if (Set.of("reject", "transfer").contains(input.action()) && (input.comment() == null || input.comment().isBlank()))
+    bad("A rejection or transfer reason is required");
    if ("transfer".equals(input.action()) && (input.target() == null || input.target().isBlank())) bad("A transfer recipient is required");
    operation = "action"; body.put("taskId", input.taskId()); body.put("action", input.action());
    if (input.target() != null) body.put("target", input.target());

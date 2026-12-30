@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PAGE_SIZES } from '../../../design/pagination';
 import AppListToolbar from '../../../design/components/AppListToolbar.vue';
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -7,7 +8,7 @@ import { IconDownload, IconFilter, IconLeft, IconRefresh, IconRight, IconSearch,
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import ColumnSettingsPopover, { type ColumnSettingsItem } from '../../../shared/components/ColumnSettingsPopover.vue';
 import { useTaskCenterStore } from '../../task-center/stores/taskCenter';
-import { auditActors, auditRecords, type AuditRecord } from '../data/audit';
+import { fillAudit, auditActors, auditRecords, type AuditRecord } from '../data/audit';
 import { auditActionColor, useAuditLabels } from '../labels';
 import { makeAuditExport } from '../data/export';
 
@@ -176,6 +177,7 @@ function applyFilters() {
   loading.value = true;
   window.setTimeout(() => {
     Object.assign(applied, { ...draft, timeRange: draft.timeRange.length === 2 ? [...draft.timeRange] : [] });
+    fillAudit(applied, filteredRows.value.length);
     setPage(1);
     loading.value = false;
   }, 260);
@@ -417,7 +419,7 @@ async function confirmExport() {
         <a-button type="text" size="mini" @click="openDetail(record)">{{ t('audit.actions.detail') }}</a-button>
       </template>
       <template #empty>
-        <a-empty :description="hasApplied ? t('audit.table.noMatch') : t('audit.table.empty')" />
+        <a-empty :description="hasApplied ? t('designSystem.listNoMatch') : t('designSystem.listEmpty')" />
       </template>
       </a-table>
 
@@ -426,7 +428,7 @@ async function confirmExport() {
         <span class="pagination-total">{{ t('audit.pagination.total', { count: filteredRows.length }) }}</span>
         <div class="pagination-pages">
           <a-select class="app-page-size" :model-value="pageSize" :aria-label="t('audit.table.pageSize')" @update:model-value="handlePageSizeChange">
-            <a-option v-for="size in [10, 20, 50, 100, 200]" :key="size" :value="size">{{ t('audit.pagination.perPage', { count: size }) }}</a-option>
+            <a-option v-for="size in PAGE_SIZES" :key="size" :value="size">{{ t('audit.pagination.perPage', { count: size }) }}</a-option>
           </a-select>
           <button class="pagination-arrow" type="button" :disabled="page === 1" :aria-label="t('audit.pagination.previous')" @click="setPage(page - 1)"><IconLeft /></button>
           <button

@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { externalReviewConfig, validExternalReview } from '../data/externalReview';
 import TaskPauseNotice from '../../projects/components/TaskPauseNotice.vue';
 import { childLocked } from '../../projects/data/suspension';
-import { computed, nextTick, ref } from 'vue';
+import { computed, nextTick, reactive, ref } from 'vue';
 import { onBeforeRouteLeave } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Message } from '@arco-design/web-vue';
@@ -26,10 +27,16 @@ const vehicle = computed(() => vehicleRecords.value.find(record => record.projec
 const vehicleTemplate = computed(() => vehicle.value?.templateSnapshot ?? templateRecords.value.find(record => record.id === parent.value?.subTasks.find(task => task.code === 'vehicle')?.template));
 const seeded = parent.value && props.item.type !== 'vehicle' ? inheritedSectionRows(parent.value, props.item) : [];
 const rows = ref<SectionEntry[]>(seeded);
+const review = reactive(externalReviewConfig(props.item));
+const initialReview = JSON.stringify(review);
+const reviewError = ref(false);
+const reviewChoiceError = ref(false);
+const tagValidation = ref(false);
 const initial = ref(JSON.stringify(rows.value));
-const dirty = computed(() => JSON.stringify(rows.value) !== initial.value || JSON.stringify(tagOwnerMap.value) !== initialTagOwners);
+const dirty = computed(() => JSON.stringify(review) !== initialReview || JSON.stringify(rows.value) !== initial.value || JSON.stringify(tagOwnerMap.value) !== initialTagOwners);
 const people = computed(() => sectionPeople(props.item));
-const templates = computed(() => templateRecords.value.filter(row => row.type === taskCode(props.item.type) && row.status === 'completed' && !row.disabled));
+// Saved bindings retain their label even when a version is no longer selectable.
+const templates = computed(() => templateRecords.value.filter(row => row.type === taskCode(props.item.type)));
 const rowTemplates = (row: SectionEntry) => matchingRegulationTemplates(templateRecords.value, taskCode(props.item.type), row.law);
 const inheritedLaws = computed(() => parent.value?.regulations ?? []);
 const missingScope = computed(() => props.item.type !== 'vehicle' && !inheritedLaws.value.length);
@@ -39,7 +46,7 @@ const lawLabel = (law: string) => {
   return record ? `${record.id} ${record.name}` : law;
 };
 const templateLabel = computed(() => t(`sectionExecution.templates.${props.item.type}`));
-/** 标签信息（2026-12-16 用户裁决）：所选任务填写模版对应的标签列表（跨行去重）+ 负责人必填单选。
+/** 标签信息（2026-12-16 用户裁决）：所选填写模版对应的标签列表（跨行去重）+ 负责人必填单选。
  *  标签取各模版 entries[].tag；负责人选择存独立响应式 Map（computed 行重建不会丢值）。
  *  2026-12-16 二次裁决：标签按标签管理参数展示——名称 chip 带标签颜色（tagChipColors 派生文字/淡底）。 */
 const tagOwners = computed(() => [...TAG_OWNER_OPTIONS].map(option => ({ value: option.accountId, label: option.name })));
@@ -102,7 +109,7 @@ async function save(submit: boolean) {
   // 返回 false 并误报「分项状态已变化」，与行内红字提示不一致）。
   if (missingScope.value) { Message.error(t('mainRegulations.missingScope')); return; }
   // 法规无可用模版属于数据前置条件缺失（2026-12-17 用户确认口径）：保存草稿与提交均拦截，
-  // 行内红字 + 「配置任务填写模版」直达链接引导先完成模版配置与审批；提交时额外触发表单校验定位错误。
+  // 行内红字 + 「配置填写模版」直达链接引导先完成模版配置与审批；提交时额外触发表单校验定位错误。
   if (props.item.type !== 'vehicle' && rows.value.some(row => !rowTemplates(row).length)) {
     if (submit) await formRef.value?.validate();
     Message.error(t('mainRegulations.missingTemplates')); return;
@@ -110,11 +117,14 @@ async function save(submit: boolean) {
   if (submit) {
     const errors = props.item.type === 'vehicle' ? undefined : await formRef.value?.validate();
     if (errors) { formRef.value?.scrollToField(Object.keys(errors)[0]); return; }
-    if (tagDirty.value) { Message.warning(t('sectionExecution.tags.ownerRequired')); await nextTick(); bodyRef.value?.querySelector<HTMLElement>('.tag-owner-cell .arco-select-view')?.focus(); return; }
+    tagValidation.value = true;
+    if (tagDirty.value) { await nextTick(); bodyRef.value?.querySelector<HTMLElement>('.tag-owner-cell .arco-select-view-error')?.focus(); return; }
+    if (props.item.type === 'technical' && review.externalReview === undefined) { reviewChoiceError.value = true; await nextTick(); bodyRef.value?.querySelector<HTMLInputElement>('.external-review-panel input[type=radio]')?.focus(); return; }
   }
+  if (props.item.type === 'technical' && !validExternalReview(review)) { reviewError.value = true; await nextTick(); bodyRef.value?.querySelector<HTMLInputElement>('.external-review-email input')?.focus(); return; }
   busy.value = true;
   try {
-    if (!saveSectionExecution(props.item, rows.value, submit, tagOwnerMap.value)) { Message.error(t('sectionExecution.changed')); return; }
+    if (!saveSectionExecution(props.item, rows.value, submit, tagOwnerMap.value, review)) { Message.error(t('sectionExecution.changed')); return; }
     initial.value = JSON.stringify(rows.value);
     Message.success(t(submit ? 'sectionExecution.submitted' : 'sectionExecution.saved'));
     visible.value = false; emit('saved');
@@ -142,14 +152,12 @@ async function save(submit: boolean) {
         <a-form v-if="item.type !== 'vehicle'" ref="formRef" :model="form" :disabled="busy || childLocked(item.project, item.status)" class="entry-form">
           <div class="entry-scroll"><table class="entry-table"><thead><tr>
             <th scope="col">{{ t('sections.law') }}</th><th scope="col"><span class="required-mark" aria-hidden="true">*</span> {{ templateLabel }}</th>
-            <th v-if="item.type === 'technical'" scope="col"><span class="required-mark" aria-hidden="true">*</span> {{ t('sectionExecution.externalReview') }}</th>
           </tr></thead><tbody>
             <tr v-for="(row, index) in rows" :key="row.id">
               <td><a-tooltip :content="lawLabel(row.law)" :disabled="!lawLabel(row.law)" mini><a-input class="law-derived" :model-value="lawLabel(row.law)" disabled :aria-label="`${t('sections.law')} ${index + 1}`" /></a-tooltip></td>
               <td><a-form-item :field="`rows.${index}.template`" hide-label :rules="rules('template')"><a-select class="section-template-select" :disabled="item.executionSubmitted" v-model="row.template" allow-search allow-clear :placeholder="t('sectionExecution.select')" :aria-label="`${templateLabel} ${index + 1}`"><template #label><span class="section-template-option"><span class="section-template-name" :title="`${templates.find(option => option.id === row.template)?.name || ''} ${templates.find(option => option.id === row.template)?.version || ''}`">{{ templates.find(option => option.id === row.template)?.name }}</span><span class="section-template-version">{{ templates.find(option => option.id === row.template)?.version }}</span></span></template><a-option v-for="template in rowTemplates(row)" :key="template.id" :value="template.id" :label="`${template.name} · ${template.version}`"><span class="section-template-option"><span class="section-template-name" :title="`${template.name} ${template.version}`">{{ template.name }}</span><span class="section-template-version">{{ template.version }}</span></span></a-option></a-select></a-form-item>
                 <p v-if="!rowTemplates(row).length" class="missing-template" role="alert">{{ t('mainRegulations.missingTemplate', { law: row.law, type: t(`sections.${item.type}`) }) }} <router-link :to="{ path: '/templates/configuration', query: { type: taskCode(item.type), regulation: row.law } }">{{ t('mainRegulations.configureTemplate') }}</router-link></p>
               </td>
-              <td v-if="item.type === 'technical'"><a-form-item :field="`rows.${index}.externalReview`" hide-label :rules="rules('externalReview')"><a-select v-model="row.externalReview" :placeholder="t('sectionExecution.select')" :aria-label="`${t('sectionExecution.externalReview')} ${index + 1}`"><a-option :value="true">{{ t('sections.yes') }}</a-option><a-option :value="false">{{ t('sections.no') }}</a-option></a-select></a-form-item></td>
             </tr>
           </tbody></table></div>
         </a-form>
@@ -165,9 +173,16 @@ async function save(submit: boolean) {
           </tr></thead>
           <tbody><tr v-for="row in tagRows" :key="row.tag">
             <td><span class="tag-chip" :style="tagChipStyle(row.color)" :title="row.label">{{ row.label }}</span></td>
-            <td class="tag-owner-cell"><a-select :model-value="tagOwnerMap[row.tag]" allow-search :placeholder="t('sectionExecution.tags.selectOwner')" :aria-label="`${t('sectionExecution.tags.owner')}：${row.label}`" :options="tagOwners" @change="setTagOwner(row.tag, $event)" /></td>
+            <td class="tag-owner-cell"><a-select :error="tagValidation && !tagOwnerMap[row.tag]" :model-value="tagOwnerMap[row.tag]" allow-search :placeholder="t('sectionExecution.tags.selectOwner')" :aria-label="`${t('sectionExecution.tags.owner')}：${row.label}`" :options="tagOwners" @change="setTagOwner(row.tag, $event)" /><p v-if="tagValidation && !tagOwnerMap[row.tag]" class="missing-template" role="alert">{{ t('sectionExecution.tags.ownerRequired') }}</p></td>
           </tr></tbody>
         </table>
+      </section>
+      <section v-if="item.type === 'technical'" class="execution-panel external-review-panel">
+        <h2>{{ t('sectionExecution.externalReview') }}</h2>
+        <a-form :model="review" layout="vertical" :disabled="busy || childLocked(item.project, item.status)">
+          <a-form-item required :validate-status="reviewChoiceError ? 'error' : undefined" :help="reviewChoiceError ? t('sectionExecution.required') : undefined"><template #label><AppFieldLabel :text="t('sectionExecution.externalReview')" /></template><a-radio-group v-model="review.externalReview" :aria-label="t('sectionExecution.externalReview')" @change="reviewError = false; reviewChoiceError = false"><a-radio :value="false">{{ t('sections.no') }}</a-radio><a-radio :value="true">{{ t('sections.yes') }}</a-radio></a-radio-group></a-form-item>
+          <a-form-item v-if="review.externalReview" class="external-review-email" required :validate-status="reviewError ? 'error' : undefined" :help="reviewError ? t('sectionExecution.externalReviewEmailInvalid') : undefined"><template #label><AppFieldLabel :text="t('sectionExecution.externalReviewEmail')" /></template><a-input class="external-review-email-input" :placeholder="t('sectionExecution.externalReviewEmailPlaceholder')" v-model="review.externalReviewEmail" :max-length="200" show-word-limit :aria-label="t('sectionExecution.externalReviewEmail')" @input="reviewError = false" /></a-form-item>
+        </a-form>
       </section>
     </div>
     <template #footer><div class="execution-footer"><a-button class="app-btn-neutral" :disabled="busy" @click="requestClose">{{ t('sections.cancel') }}</a-button><a-button class="app-btn-neutral" :disabled="childLocked(item.project, item.status)" :loading="busy" @click="save(false)">{{ t('taskExecution.draft') }}</a-button><a-button type="primary" :disabled="childLocked(item.project, item.status)" :loading="busy" @click="save(true)">{{ t('taskExecution.submit') }}</a-button></div></template>
@@ -228,4 +243,5 @@ h2 { margin: 0 0 var(--mt-ds-space-3); font-size: var(--mt-ds-font-title); font-
 .required-mark { color: var(--app-color-danger); }
 .missing-template { margin: var(--mt-ds-space-2) 0 0; color: var(--app-color-danger); font-size: var(--mt-ds-font-body); }
 .missing-template a { color: var(--app-color-primary); }
+.external-review-email-input { width: 400px; max-width: 100%; }
 </style>

@@ -8,7 +8,7 @@ const page = await browser.newPage({ viewport: { width: 1600, height: 1100 } });
 const errors = []; page.on('pageerror', e => errors.push(e.message));
 const base = server.resolvedUrls.local[0];
 let projectId;
-const state = () => page.evaluate(async projectId => {
+const state = async () => { await page.waitForTimeout(500); return page.evaluate(async projectId => {
   const { projects, projectStatus, withdrawProject, syncProjectApproval } = await import('/src/modules/projects/data/projects.ts');
   const { items } = await import('/src/modules/sections/data/items.ts');
   const { childLocked, childDisplayStatus } = await import('/src/modules/projects/data/suspension.ts');
@@ -22,7 +22,10 @@ const state = () => page.evaluate(async projectId => {
     round: record.executionRound, withdrawal: record.withdrawal, draft: !!record.executionDraft,
     children: descendants.filter(row => row.projectId === record.id).map(row => ({ id: row.id, status: row.status, shown: childDisplayStatus(row.projectId, row.status), locked: childLocked(row.projectId, row.status) })),
     repeatedWithdrawal: record.executionRework ? withdrawProject(record.id) : false };
-}, projectId);
+}, projectId); };
+await page.addLocatorHandler(page.locator('.arrival-stack'), async () => {
+  while (await page.locator('.arrival-heading button').count()) await page.locator('.arrival-heading button').first().click();
+});
 try {
   await page.goto(`${base}projects`, { waitUntil: 'domcontentloaded' });
   await page.locator('.projects-page').waitFor();

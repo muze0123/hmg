@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { fillArchive } from '../../../app/practiceCatalog';
 import { computed, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Message, type TableColumnData } from '@arco-design/web-vue';
@@ -15,7 +16,7 @@ const { t, locale } = useI18n();
 
 /* ---------------------------------------------- 项目目录 */
 const projectSearch = ref('');
-const selectedId = ref(archiveProjects[0]?.id ?? '');
+const selectedId = ref(archiveProjects.find(project => project.count >= 50)?.id ?? archiveProjects[0]?.id ?? '');
 const projects = computed(() => archiveProjects.filter((project) => `${project.name} ${project.id}`.toLowerCase().includes(projectSearch.value.trim().toLowerCase())));
 /* 目录无匹配或列表为空时保持空态，不对可能不存在的项做非空断言。 */
 const selected = computed(() => archiveProjects.find((project) => project.id === selectedId.value));
@@ -38,7 +39,7 @@ const FILTER_ORDER: readonly FieldKey[] = FIELD_KEYS;
 const draft = reactive<Partial<Record<FieldKey, string>>>({});
 const applied = ref<Partial<Record<FieldKey, string>>>({});
 const hasApplied = computed(() => FILTER_ORDER.some((key) => Boolean(applied.value[key])));
-function applyFilters() { applied.value = { ...draft }; page.value = 1; }
+function applyFilters() { applied.value = { ...draft }; page.value = 1; fillArchive(selectedId.value,applied.value,resultRows.value.length); }
 function resetFilters() {
   for (const key of FILTER_ORDER) draft[key] = '';
   applied.value = {};
@@ -192,7 +193,7 @@ async function download(row: Deliverable) {
               <button type="button" class="row-action" :disabled="downloadingId === (record as Deliverable).id" @click="download(record as Deliverable)">{{ t('archive.download') }}</button>
             </div>
           </template>
-          <template #empty><a-empty :description="hasApplied ? t('archive.noMatch') : t('archive.empty')" /></template>
+          <template #empty><a-empty :description="hasApplied ? t('designSystem.listNoMatch') : t('designSystem.listEmpty')" /></template>
         </a-table>
       </div>
       <AppPagination v-if="selected" v-model:current="page" v-model:page-size="pageSize" :total="resultRows.length" />

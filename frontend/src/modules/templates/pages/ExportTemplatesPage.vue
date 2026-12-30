@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { useListReturn } from '../../../shared/useListReturn';
 import { regulationChoices } from '../../projects/data/regulationCatalog';
-import { computed, nextTick, reactive, ref, watch } from 'vue';
-import { IconFilter, IconMore, IconPlus, IconQuestionCircle, IconRefresh, IconSearch, IconSettings } from '@arco-design/web-vue/es/icon';
+import { computed, reactive, ref, watch } from 'vue';
+import { IconFilter, IconMore, IconPlus, IconRefresh, IconSearch, IconSettings } from '@arco-design/web-vue/es/icon';
 import { Message } from '@arco-design/web-vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
@@ -12,27 +13,30 @@ import AppStatusTag from '../../../design/components/AppStatusTag.vue';
 import ColumnSettingsPopover, { type ColumnSettingsItem } from '../../../shared/components/ColumnSettingsPopover.vue';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import ApiSession from '../../../shared/components/ApiSession.vue';
-import ExportTemplateGuide from '../components/ExportTemplateGuide.vue';
 import TemplateFieldCatalog from '../components/TemplateFieldCatalog.vue';
 import { currentApiUser, kinds, type Kind } from '../../../shared/api/hmg';
 import {
   canDeleteExportTemplate, canEditExportTemplate, canReviewExportTemplate, canWithdrawExportTemplate,
-  copyExportTemplate, changeExportTemplate, exportTemplateDrafts, loadExportTemplates, type ExportTemplateDraft,
+  fillExportQuery, copyExportTemplate, changeExportTemplate, exportTemplateDrafts, loadExportTemplates, type ExportTemplateDraft,
 } from '../data/exportTemplateDrafts';
 import { exportTemplateStatuses, type ExportTemplateStatus } from '../data/exportTemplateDocs';
 
 const { t, locale } = useI18n();
 const route = useRoute();
 const router = useRouter();
-const guideVisible = ref(false);
-const guideTrigger = ref<{ $el: HTMLButtonElement }>();
-watch(guideVisible, visible => {
-  if (!visible) void nextTick(() => guideTrigger.value?.$el.focus());
-});
-const activeTab = computed(() => route.name === 'template-field-catalog' ? 'fields' : 'setup');
-
+const showingFields = ref(false);
+watch(() => route.name, name => {
+  showingFields.value = name === 'template-field-catalog';
+}, { immediate: true });
+function closeFields() {
+  showingFields.value = false;
+  if (route.name === 'template-field-catalog') {
+    void router.replace({ name: 'export-templates', query: route.query });
+  }
+}
+const activeKind = computed<Kind>(() => kinds.includes(route.query.kind as Kind) ? route.query.kind as Kind : 'VEHICLE');
 function selectTab(key: string | number) {
-  void router.push({ name: key === 'fields' ? 'template-field-catalog' : 'export-templates' });
+  void router.push({ name: 'export-templates', query: { kind: String(key) } });
 }
 const connected = (import.meta.env.VITE_HMG_API_ENABLED === 'true' || import.meta.env.VITE_HMG_WORKFLOW_ENABLED === 'true');
 const failed = ref(false);
@@ -58,8 +62,8 @@ const current = ref(1);
 const pageSize = ref(20) /* 2026-12-16 用户裁决：默认 20 条/页 */;
 const filterOpen = ref(false);
 const columnOpen = ref(false);
-const filterKeys = Object.keys(defaultFilters) as FilterKey[];
-const defaultFilterChoices = filterKeys.map((key, index) => ({ key, visible: index < 5 }));
+const filterKeys = (Object.keys(defaultFilters) as FilterKey[]).filter((key): boolean => key !== 'kind');
+const defaultFilterChoices = filterKeys.map((key, index) => ({ key, visible: index < 4 }));
 const filterChoices = ref(defaultFilterChoices);
 
 const columnWidths = {
@@ -67,21 +71,22 @@ const columnWidths = {
   createdBy: 110, createdAt: 170, updatedBy: 110, updatedAt: 170,
 };
 type Column = keyof typeof columnWidths;
-const columnKeys = Object.keys(columnWidths) as Column[];
-const columnChoices = ref(columnKeys.map((key, index) => ({ key, visible: index < 6, disabled: index < 2 })));
+const columnKeys = (Object.keys(columnWidths) as Column[]).filter((key): boolean => key !== 'kind');
+const columnChoices = ref(columnKeys.map((key, index) => ({ key, visible: index < 5, disabled: index < 2 })));
 const label = (key: FilterKey | Column) => key === 'filing' ? t('templates.filling') : t(`templateExport.${key}`);
 const filterItems = computed(() => filterChoices.value.map(item => ({ ...item, label: label(item.key) })));
 const defaultFilterItems = computed(() => defaultFilterChoices.map(item => ({ ...item, label: label(item.key) })));
-const columnItems = computed(() => columnChoices.value.map(item => ({ ...item, label: label(item.key) })));
-const defaultColumnItems = computed(() => columnKeys.map((key, index) => ({ key, label: label(key), visible: index < 6, disabled: index < 2 })));
-const visibleFilters = computed(() => filterChoices.value.filter(item => item.visible && (item.key !== 'regulation' || filters.kind !== 'VEHICLE')).map(item => item.key));
-const visibleColumns = computed(() => columnChoices.value.filter(item => item.visible).map(item => item.key));
+const applicableColumn = (item: { key: Column }) => activeKind.value !== 'VEHICLE' || item.key !== 'regulation';
+const columnItems = computed(() => columnChoices.value.filter(applicableColumn).map(item => ({ ...item, label: label(item.key) })));
+const defaultColumnItems = computed(() => columnKeys.map((key, index) => ({ key, label: label(key), visible: index < 5, disabled: index < 2 })).filter(applicableColumn));
+const visibleFilters = computed(() => filterChoices.value.filter(item => item.visible && (item.key !== 'regulation' || activeKind.value !== 'VEHICLE')).map(item => item.key));
+const visibleColumns = computed(() => columnItems.value.filter(item => item.visible).map(item => item.key));
 const scrollWidth = computed(() => visibleColumns.value.reduce((sum, key) => sum + columnWidths[key], 200));
 
-watch(() => filters.kind, () => { filters.regulation = undefined; filters.filing = undefined; }, { flush: 'sync' });
+watch(activeKind, () => { reset(); sortRows('', ''); });
 watch(() => filters.regulation, () => { filters.filing = undefined; }, { flush: 'sync' });
 const records = computed(() => [...exportTemplateDrafts.value].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')));
-const scoped = computed(() => records.value.filter(record => !filters.kind || record.kind === filters.kind));
+const scoped = computed(() => records.value.filter(record => record.kind === activeKind.value));
 const filingOptions = computed(() => Array.from(new Map(scoped.value
   .filter(record => !filters.regulation || record.regulation === filters.regulation)
   .map(record => [record.versionKey, {
@@ -112,7 +117,7 @@ function sortRows(key: string, direction: string) {
 }
 const filtered = computed(() => {
   const query = applied.value;
-  const rows = records.value.filter(record =>
+  const rows = scoped.value.filter(record =>
     (!query.name || record.name.toLocaleLowerCase().includes(query.name))
     && (!query.kind || record.kind === query.kind)
     && (!query.regulation || record.regulation === query.regulation)
@@ -142,6 +147,7 @@ function query() {
   const used = new Set(visibleFilters.value);
   applied.value = { ...defaultFilters, ...Object.fromEntries(visibleFilters.value.map(key => [key, filters[key]])),
     name: used.has('name') ? filters.name.trim().toLocaleLowerCase() : '' };
+  void fillExportQuery(activeKind.value,applied.value,filtered.value.length).catch(() => Message.error(t('templateExport.actionFailed')));
   current.value = 1;
 }
 function reset() {
@@ -152,7 +158,6 @@ function updateFilters(items: ColumnSettingsItem[]) {
   filterChoices.value = items.map(({ key, visible }) => ({ key: key as FilterKey, visible }));
   const used = new Set(visibleFilters.value);
   if (!used.has('name')) { filters.name = ''; applied.value.name = ''; }
-  if (!used.has('kind')) { filters.kind = undefined; applied.value.kind = undefined; }
   if (!used.has('regulation')) { filters.regulation = undefined; applied.value.regulation = undefined; }
   for (const key of ['filing', 'status', 'createdBy', 'updatedBy'] as const) {
     if (!used.has(key)) { filters[key] = undefined; applied.value[key] = undefined; }
@@ -163,7 +168,12 @@ function updateFilters(items: ColumnSettingsItem[]) {
   current.value = 1;
 }
 function updateColumns(items: ColumnSettingsItem[]) {
-  columnChoices.value = items.map(({ key, visible, disabled }) => ({ key: key as Column, visible, disabled: Boolean(disabled) }));
+  const next = items.map(({ key, visible, disabled }) => ({ key: key as Column, visible, disabled: Boolean(disabled) }));
+  if (activeKind.value === 'VEHICLE') {
+    const index = columnChoices.value.findIndex(item => item.key === 'regulation');
+    if (index >= 0) next.splice(index, 0, columnChoices.value[index]!);
+  }
+  columnChoices.value = next;
   if (sortKey.value && !visibleColumns.value.includes(sortKey.value)) sortRows('', '');
 }
 
@@ -187,7 +197,7 @@ function actions(record: ExportTemplateDraft): ListAction[] {
   if (canDeleteExportTemplate(record)) result.push('delete');
   return result;
 }
-/** 审批中行把全部业务操作（详情/撤回/审批）直显、仅删除进「更多」，与证书管理同款；其余状态沿用前 2 项直显。 */
+/** 最多三项直接显示，超过三项时从第三项起收进「更多」。 */
 function directActions(record: ExportTemplateDraft): ListAction[] {
   const available = actions(record);
   return available.length > 3 ? available.slice(0, 2) : available;
@@ -223,39 +233,42 @@ async function confirmAction() {
   } catch { Message.error(t('templateExport.actionFailed')); }
   finally { working.value = false; }
 }
+useListReturn(current, pageSize, () => filtered.value.length, { filters, applied, sortKey, sortDirection, filterChoices, columnChoices }, loading);
 </script>
 
 <template>
   <a-tabs
     class="export-tabs"
-    :active-key="activeTab"
+    :active-key="activeKind"
     :header-padding="false"
     lazy-load
     @change="selectTab"
   >
     <template #extra>
-      <a-button
-        ref="guideTrigger"
-        type="text"
-        class="guide-trigger"
-        aria-haspopup="dialog"
-        @click="guideVisible = true"
-      >
-        <template #icon><IconQuestionCircle /></template>
-        {{ t('templateExport.guide.open') }}
-      </a-button>
+      <a-button type="text" class="catalog-trigger" @click="showingFields = true">{{ t('templateExport.catalog') }}</a-button>
     </template>
-    <a-tab-pane key="setup" :title="t('templateExport.settingsTab')" :inert="activeTab !== 'setup'">
-      <component :is="connected ? ApiSession : 'div'">
+    <a-tab-pane v-for="kind in kinds" :key="kind" :title="t(`connected.kinds.${kind}`)" />
+  </a-tabs>
+  <component :is="connected ? ApiSession : 'div'">
+    <a-drawer
+      class="usage-drawer field-catalog-drawer"
+      :visible="showingFields"
+      :title="t('templateExport.catalog')"
+      width="min(1200px, 100vw)"
+      placement="right"
+      :footer="false"
+      unmount-on-close
+      @cancel="closeFields"
+    >
+      <TemplateFieldCatalog :key="activeKind" />
+    </a-drawer>
         <div class="export-templates">
           <form class="export-panel export-filter app-filter-strip" @submit.prevent="query">
             <div v-for="key in visibleFilters" :key="key" class="app-filter-unit">
               <AppFieldLabel :text="label(key)" context="filter" />
               <a-input v-if="key === 'name'" v-model="filters.name" class="app-filter-control"
                 :input-attrs="{ 'aria-label': label(key) }" :placeholder="t('templateExport.enterName')" allow-clear />
-              <a-select v-else-if="key === 'kind'" v-model="filters.kind" class="app-filter-control" :aria-label="label(key)" :placeholder="t('templates.all')" allow-clear>
-                <a-option v-for="item in kinds" :key="item" :value="item">{{ t(`connected.kinds.${item}`) }}</a-option>
-              </a-select>
+
               <a-select v-else-if="key === 'status'" v-model="filters.status" class="app-filter-control" :aria-label="label(key)" :placeholder="t('templates.all')" allow-clear>
                 <a-option v-for="item in exportTemplateStatuses" :key="item" :value="item">{{ t(`templateExport.states.${item}`) }}</a-option>
               </a-select>
@@ -270,7 +283,7 @@ async function confirmAction() {
               </a-select>
               <a-range-picker v-else-if="key === 'createdAt' || key === 'updatedAt'" v-model="filters[key]"
                 class="app-filter-control" :aria-label="label(key)" allow-clear />
-              <a-select v-else v-model="filters[key]" :options="key === 'regulation' ? regulationChoices : values(key)"
+              <a-select v-else v-model="filters[key]" :options="key === 'regulation' ? regulationChoices : values(key as 'createdBy' | 'updatedBy')"
                 class="app-filter-control" :aria-label="label(key)" :placeholder="t('templates.all')" allow-search allow-clear />
             </div>
             <div class="app-filter-actions">
@@ -286,7 +299,7 @@ async function confirmAction() {
 
           <section class="export-panel" :aria-label="t('templateExport.list')">
             <div class="export-list-actions">
-              <a-button type="primary" @click="router.push({ name: 'new-export-template' })">
+              <a-button type="primary" @click="router.push({ name: 'new-export-template', query: { kind: activeKind } })">
                 <template #icon><IconPlus /></template>
                 {{ t('templateExport.new') }}
               </a-button>
@@ -315,11 +328,11 @@ async function confirmAction() {
                   <a-table-column :title="t('templateExport.actions')" :width="200" fixed="right">
                     <template #cell="{ record }">
                       <div class="row-actions">
-                        <a-button v-for="action in directActions(record)" :key="action" type="text" size="mini"
+                        <a-button v-for="action in directActions(record)" :key="action" type="text"
                           :status="action === 'delete' ? 'danger' : 'normal'" @click="runAction(action, record)">{{ t(`templates.${action}`) }}</a-button>
                         <a-dropdown v-if="overflowActions(record).length" trigger="hover" position="br" popup-container="body" content-class="row-more-dropdown"
                           @select="action => runAction(action as ListAction, record)">
-                          <a-button type="text" size="mini" :aria-label="t('templates.more')" :title="t('templates.more')"><IconMore /></a-button>
+                          <button type="button" class="row-more" :aria-label="t('templates.more')" :title="t('templates.more')"><IconMore /></button>
                           <template #content>
                             <a-doption v-for="action in overflowActions(record)" :key="action" :value="action"  :class="{ 'row-more-danger': action === 'delete' }">{{ t(`templates.${action}`) }}</a-doption>
                           </template>
@@ -328,20 +341,13 @@ async function confirmAction() {
                     </template>
                   </a-table-column>
                 </template>
-                <template #empty><a-empty :description="t('templateExport.noTemplatesMatch')" /></template>
+                <template #empty><a-empty :description="Object.values(applied).some(value => Array.isArray(value) ? value.length : value) ? t('designSystem.listNoMatch') : t('designSystem.listEmpty')" /></template>
               </a-table>
             </div>
             <AppPagination v-model:current="current" v-model:page-size="pageSize" :total="filtered.length" />
           </section>
         </div>
-      </component>
-    </a-tab-pane>
-    <a-tab-pane key="fields" :title="t('templateExport.catalog')" :inert="activeTab !== 'fields'">
-      <component :is="connected ? ApiSession : 'div'" class="export-fields">
-        <TemplateFieldCatalog />
-      </component>
-    </a-tab-pane>
-  </a-tabs>
+  </component>
   <ConfirmDialog v-if="confirmation" :visible="true" :icon="confirmation.action === 'delete' ? 'warning' : 'question'"
     :title="t(`templateExport.confirmAction.${confirmation.action}`)"
     :description="confirmation.action === 'delete' ? t('templates.deleteWarning') : confirmation.record.name"
@@ -349,16 +355,19 @@ async function confirmAction() {
     :ok-text="confirmation.action === 'delete' ? t('templates.confirm') : undefined"
     :ok-loading="working" :cancel-disabled="working" :dismissible="!working"
     @update:visible="confirmation = undefined" @confirm="confirmAction" />
-  <ExportTemplateGuide v-if="guideVisible" v-model:visible="guideVisible" />
 </template>
 
 <style scoped>
-.export-table :deep(.arco-table-th.arco-table-col-fixed-left) { background:var(--app-table-header); z-index:3; }
-.export-table :deep(.arco-table-td.arco-table-col-fixed-left) { background:var(--app-surface); z-index:2; }
-.export-table :deep(.arco-table-tr:hover .arco-table-td.arco-table-col-fixed-left) { background:var(--color-fill-1); }
+:global(.field-catalog-drawer .arco-drawer-header) { flex: none; }
+:global(.field-catalog-drawer .arco-drawer-body) { background: var(--app-fill-1); }
+:global(.field-catalog-drawer .catalog) { flex: none; gap: var(--mt-ds-space-4); }
+:global(.field-catalog-drawer .catalog-panel) { background: var(--app-surface); border-radius: 2px; }
+.export-table :deep(.arco-table-th:is(.arco-table-col-fixed-left, .arco-table-col-fixed-right)) { background:var(--app-table-header); z-index:3; }
+.export-table :deep(.arco-table-td:is(.arco-table-col-fixed-left, .arco-table-col-fixed-right)) { background:var(--app-surface); z-index:2; }
+.export-table :deep(.arco-table-tr:hover .arco-table-td:is(.arco-table-col-fixed-left, .arco-table-col-fixed-right)) { background:var(--color-fill-1); }
 
 .export-tabs { min-width: 0; }
-.guide-trigger { padding-inline: var(--mt-ds-space-2); white-space: nowrap; }
+.catalog-trigger { padding-inline: var(--mt-ds-space-2); white-space: nowrap; }
 .export-tabs > :deep(.arco-tabs-nav) {
   margin-bottom: 0;
   padding: var(--mt-ds-space-4) var(--mt-ds-space-4) 0;
@@ -367,7 +376,7 @@ async function confirmAction() {
   border-start-end-radius: var(--mt-ds-control-radius);
 }
 .export-tabs > :deep(.arco-tabs-content) { padding-top: 0; }
-.export-filter, .export-fields :deep(form.catalog-panel) {
+.export-filter {
   border-start-start-radius: 0;
   border-start-end-radius: 0;
 }
@@ -389,9 +398,17 @@ async function confirmAction() {
   padding: 0 var(--mt-ds-space-3);
   border-bottom: 1px solid var(--app-divider);
 }
-.export-table :deep(.arco-table-td .arco-table-cell) { padding: 0; }
+.export-table :deep(.arco-table-td .arco-table-cell) { padding-block: 0; }
 .export-cell-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row-actions { display: flex; align-items: center; white-space: nowrap; }
+.row-actions { display: flex; align-items: center; gap: var(--mt-ds-space-3); white-space: nowrap; }
+.row-actions :deep(.arco-btn-text) { padding: 0; border-inline-width: 0; font-size: var(--mt-ds-font-body); font-weight: var(--mt-ds-weight-body); }
+.row-more {
+  display: inline-grid; width: 24px; height: 24px; padding: 0; place-items: center;
+  border: 0; border-radius: 2px; background: transparent;
+  color: var(--app-color-primary); cursor: pointer; font-size: 16px;
+}
+.row-more:hover { background: var(--color-fill-2); }
+.row-more:focus-visible { outline: 2px solid var(--app-color-primary); outline-offset: 2px; }
 .draft-link { color: var(--mt-ds-text); text-decoration: none; }
 .draft-link:hover, .draft-link:focus-visible { color: var(--app-color-primary); }
 </style>

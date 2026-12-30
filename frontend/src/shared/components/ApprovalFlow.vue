@@ -42,7 +42,7 @@ function chooseOperation(value:string) {operationRequestId.value=crypto.randomUU
 async function operate() {
  if(!instance.value||operating.value)return;
  if(!localExample.value && (!props.formCode||!props.objectId))return;
- if(['approve','reject','transfer'].includes(operation.value)&&(!opinion.value.trim()||opinion.value.length>200) || operation.value==='transfer'&&!target.value.trim()){invalid.value=true;return;}
+ if ((['reject','transfer'].includes(operation.value) && !opinion.value.trim()) || opinion.value.length > 200 || (operation.value === 'transfer' && !target.value.trim())){invalid.value=true;return;}
  operating.value=true;failed.value=false;
  try {
  if(localExample.value) {
@@ -114,7 +114,7 @@ function isExpanded(id:string, active:boolean) { return expanded.value[id] ?? ac
   <a-modal :visible="!!operation" :width="560" :title="t(operation==='approve'?'approvalFlow.approve':operation==='reject'?'approvalFlow.reject':operation==='transfer'?'approvalFlow.transfer':'approvalFlow.confirmAction')" :ok-loading="operating" :mask-closable="!operating" :closable="!operating" @ok="operate" @cancel="!operating && (operation='')">
     <a-form :model="{opinion,target}" layout="vertical">
       <a-form-item v-if="operation==='transfer'" :label="t('approvalFlow.target')" :required="true" :error="invalid && !target.trim() ? t('approvalFlow.targetRequired') : ''"><a-input v-model="target" :placeholder="t('approvalFlow.targetRequired')" :disabled="operating" /></a-form-item>
-      <a-form-item v-if="['approve','reject','transfer'].includes(operation)" :label="t('approvalFlow.opinion')" :required="true" :error="invalid && !opinion.trim() ? t('approvalFlow.opinionRequired') : ''"><a-textarea v-model="opinion" :max-length="200" show-word-limit :auto-size="{minRows:4,maxRows:8}" :placeholder="t('approvalFlow.opinionRequired')" :disabled="operating" /></a-form-item>
+      <a-form-item v-if="['approve','reject','transfer'].includes(operation)" :label="t('approvalFlow.opinion')" :required="operation !== 'approve'" :error="invalid && operation !== 'approve' && !opinion.trim() ? t('approvalFlow.opinionRequired') : ''"><a-textarea v-model="opinion" :max-length="200" show-word-limit :auto-size="{minRows:4,maxRows:8}" :placeholder="operation === 'approve' ? undefined : t('approvalFlow.opinionRequired')" :disabled="operating" /></a-form-item>
       <p v-else>{{ t('approvalFlow.confirmPrompt') }}</p>
     </a-form>
     <template #footer><a-space><a-button class="app-btn-neutral" :disabled="operating" @click="operation=''">{{ t('sections.cancel') }}</a-button><a-button type="primary" :loading="operating" @click="operate">{{ t('designSystem.confirm') }}</a-button></a-space></template>

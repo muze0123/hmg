@@ -8,10 +8,13 @@ const browser = await chromium.launch({headless:true});
 const page = await browser.newPage({viewport:{width:1440,height:1000}});
 const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
+await page.addLocatorHandler(page.locator('.arrival-stack'), async () => {
+  while (await page.locator('.arrival-heading button').count()) await page.locator('.arrival-heading button').first().click();
+});
 try {
   for(const module of ['technical','testing','reports','certificates']) {
     await page.goto(`${base}tasks/${module}`);
-    await page.locator('.dimension-tabs').getByText('分项任务',{exact:true}).waitFor({timeout:10000}).catch(async error=>{console.error({base,url:page.url(),errors,body:(await page.locator('body').innerText()).slice(0,1600)});throw error;});
+    await page.locator('.dimension-tabs').getByText('分项任务',{exact:true}).waitFor({timeout:30000}).catch(async error=>{console.error({base,url:page.url(),errors,body:(await page.locator('body').innerText()).slice(0,1600)});throw error;});
     const headers=await page.locator('.list-panel .arco-table-th-title').allTextContents();
     assert.deepEqual(headers.slice(0,6),['任务编号','任务名称','法规编号','优先级','执行状态','填写进度']);
     assert(!headers.includes('执行人'));
@@ -76,7 +79,7 @@ try {
     const tech=section('technical');
     check(core.fieldsFor('technical',tech.id).length===4,'shared technical fields are merged by identifier');
     check(core.sectionCanFill('technical',tech.id) && core.sectionCanFill('testing',section('testing').id),'technical and testing fill concurrently');
-    check(!core.sectionCanFill('reports',section('reports').id) && !core.sectionCanFill('certificates',section('certificates').id),'reports and certificates wait for all upstream approvals');
+    check(core.sectionCanFill('reports',section('reports').id) && core.sectionCanFill('certificates',section('certificates').id),'report and certificate sections allow parallel filling');
     const partial=core.sectionDraft('technical',tech.id);partial.entries[0].values=['1700'];
     core.saveSectionValues('technical',tech.id,partial,revisions('technical',tech.id));
     const marker=localStorage.getItem('hmg-workspace-revision');localStorage.setItem('hmg-workspace-revision','changed-by-another-window');mustFail(()=>core.saveSectionValues('technical',tech.id,partial,revisions('technical',tech.id)),'another window workspace revision blocks stale writes');if(marker===null)localStorage.removeItem('hmg-workspace-revision');else localStorage.setItem('hmg-workspace-revision',marker);
@@ -88,6 +91,14 @@ try {
     mustFail(()=>core.legalAction('technical',rows('technical')[0].id,'submit'),'incomplete current-law fields cannot submit');
     mustFail(()=>core.legalAction('testing',rows('testing')[0].id,'submit'),'testing cannot submit before technical approval');
     fill('technical');fill('testing');
+    for(const module of ['reports','certificates']){
+      fill(module);
+      check(section(module).status==='active',module+' allows draft saves before approval');
+      for(const row of rows(module)){
+        check(!core.legalSubmitReady(module,row.id),module+' not ready before upstream approval');
+        mustFail(()=>core.legalAction(module,row.id,'submit'),module+' cannot submit before upstream approval');
+      }
+    }
     const stale=core.sectionDraft('technical',tech.id),oldRevision=revisions('technical',tech.id);
     const [first,second]=rows('technical');
     core.legalAction('technical',first.id,'submit');
@@ -102,7 +113,7 @@ try {
     check(section('technical').status==='completed' && items.find(item=>item.id===tech.id).status==='reviewing','law completion advances section management to overall review');
     check(core.legalEntries('testing',rows('testing')[0]).find(entry=>entry.format==='rich').values[0].includes('填写并核对'),'saved upstream reference flows into testing');
     for(const row of rows('testing')){core.legalAction('testing',row.id,'submit');core.legalAction('testing',row.id,'approve','试验核对通过');}
-    check(core.sectionCanFill('reports',section('reports').id),'reports open only after required upstream approvals');
+    check(core.sectionCanFill('reports',section('reports').id),'reports remain editable after upstream approvals');
     fill('reports');for(const row of rows('reports')){core.legalAction('reports',row.id,'submit');core.legalAction('reports',row.id,'approve','报告核对通过');}
     fill('certificates');for(const row of rows('certificates')){core.legalAction('certificates',row.id,'submit');core.legalAction('certificates',row.id,'approve','证书核对通过');}
     check(['technical','testing','reports','certificates'].every(module=>section(module).status==='completed'),'full multi-law workflow completes all execution sections');

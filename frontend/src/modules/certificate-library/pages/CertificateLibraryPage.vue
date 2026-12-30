@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { fillLibrary } from '../../../app/practiceCatalog';
 import FileAttachmentRow from '../../../shared/components/FileAttachmentRow.vue';
 import { approvalBusinessEvents as approvalExampleEvents } from '../../../shared/approvalFlow';
 import { startApprovalRound, type ApprovalFlow as ApprovalFlowState } from '../../../shared/approvalFlow';
@@ -19,7 +20,7 @@ import ColumnSettingsPopover, { type ColumnSettingsItem } from '../../../shared/
 import { statusRole } from '../../../shared/status';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import { useTaskCenterStore } from '../../task-center/stores/taskCenter';
-import { projects, MOCK_CURRENT_USER } from '../../projects/data/projects';
+import { projects, projectStatus, relatedTaskOptions, MOCK_CURRENT_USER } from '../../projects/data/projects';
 import { reports } from '../../reports/data/reports';
 import { executionRecords, syncExecutionSections } from '../../task-execution/data/workspace';
 import { technicalTasks } from '../../technical/data/technical';
@@ -96,7 +97,7 @@ const results = computed(() => {
   return sortField.value && sortDirection.value ? [...list].sort((a, b) => compareRows(a, b, sortField.value as FieldKey, sortDirection.value as 'ascend' | 'descend')) : list;
 });
 const visible = computed(() => results.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value));
-function search() { applied.value = { ...filters.value }; page.value = 1; }
+function search() { applied.value = { ...filters.value }; page.value = 1; fillLibrary(applied.value,results.value.length); }
 function reset() { filters.value = emptyFilters(); search(); }
 const horizontalWidth = computed(() => visibleFields.value.reduce((sum, key) => sum + widths[key], 200));
 const columns = computed<TableColumnData[]>(() => [
@@ -153,11 +154,9 @@ const reviewing = computed(() => !(approvalBridgeEnabled || current.value?.appro
 const errors = ref<string[]>([]);
 const draft = ref<LibraryRecord>(); const snapshot = ref(''); const busy = ref(false);
 const selectedProject = computed(() => projects.value.find(p => p.id === draft.value?.project));
-// 新增证书的关联任务候选：只列已有品牌/车系/车型参数且已生成技术资料任务（可加载法规）的项目（2026-12-15/17 用户裁决——
-// 选中后基础信息须显示这些参数；法规列表来自该项目技术资料任务的法规，无技术资料任务的项目无法出证）。
-const certifiableProjects = computed(() => projects.value
-  .filter(p => (p.brand || p.series || p.model) && technicalTasks.some(task => task.project === p.id))
-  .sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true })));
+// Use the same records and completed-state resolver as task management.
+const certifiableProjects = computed(() => relatedTaskOptions.value.filter(({ task }) => projectStatus(task) === 'completed'));
+
 const viewTitle = computed(() => label(reviewing.value ? 'review' : editing.value ? route.params.id === 'new' ? 'new' : 'editTitle' : 'detailTitle'));
 const timeline = computed(() => draft.value ? libraryTimeline(draft.value) : []);
 const priorityRoles = { urgent: 'danger', high: 'warning', medium: 'info', low: 'neutral' } as const;
@@ -473,7 +472,7 @@ async function confirmExport() {
       <form class="filters app-filter-strip" @submit.prevent="search">
         <div v-for="key in visibleFilters" :key="key" class="app-filter-unit">
           <AppFieldLabel :text="listLabel(key)" :for="`certificate-filter-${key}`" as="label" context="filter" />
-          <a-select v-if="key === 'project'" :id="`certificate-filter-${key}`" v-model="filters.project" class="app-filter-control" allow-clear :aria-label="listLabel(key)" :placeholder="label('all')"><a-option v-for="p in projects" :key="p.id" :value="p.id">{{ p.id }}</a-option></a-select>
+          <a-select v-if="key === 'project'" :id="`certificate-filter-${key}`" v-model="filters.project" class="app-filter-control" allow-clear :aria-label="listLabel(key)" :placeholder="label('all')"><a-option v-for="option in relatedTaskOptions" :key="option.value" :value="option.value">{{ option.label }}</a-option></a-select>
           <a-select v-else-if="key === 'status'" :id="`certificate-filter-${key}`" v-model="filters.status" class="app-filter-control" allow-clear :aria-label="listLabel(key)" :placeholder="label('all')"><a-option v-for="status in LIBRARY_STATUSES" :key="status" :value="status">{{ statusLabel(status) }}</a-option></a-select>
           <a-date-picker v-else-if="key === 'issued' || key === 'expires'" :id="`certificate-filter-${key}`" v-model="filters[key]" class="app-filter-control" value-format="YYYY-MM-DD" allow-clear :aria-label="listLabel(key)" :placeholder="label('selectDate')" />
           <a-input v-else v-model="filters[key]" class="app-filter-control" allow-clear :placeholder="t('certificateLibrary.enterField', { field: listLabel(key) })" :input-attrs="{ id: `certificate-filter-${key}`, 'aria-label': listLabel(key) }" />
@@ -506,7 +505,7 @@ async function confirmExport() {
             <button v-for="action in directActions(record)" :key="action" type="button" class="row-action" :class="{ 'row-action--danger': action === 'delete' }" @click="runAction(action, record)">{{ label(action) }}</button>
             <a-dropdown v-if="moreActions(record).length" position="br" trigger="hover" popup-container="body" content-class="row-more-dropdown"><button type="button" class="row-more" :aria-label="label('more')" :title="label('more')"><IconMore /></button><template #content><a-doption v-for="action in moreActions(record)" :key="action" :class="{ 'row-more-danger': action === 'delete' }" @click="runAction(action, record)">{{ label(action) }}</a-doption></template></a-dropdown>
           </div></template>
-          <template #empty><a-empty :description="label(rows.length ? 'noMatch' : 'empty')" /></template>
+          <template #empty><a-empty :description="Object.values(applied).some(Boolean) ? t('designSystem.listNoMatch') : t('designSystem.listEmpty')" /></template>
         </a-table>
         <AppPagination v-model:current="page" v-model:page-size="pageSize" :total="results.length" />
       </section>
@@ -546,7 +545,7 @@ async function confirmExport() {
             <a-form :model="draft" layout="vertical" class="certificate-entry">
               <a-form-item required>
                 <template #label><AppFieldLabel as="label" for="certificate-project" :text="label('relatedTask')" colon /></template>
-                <a-select id="certificate-project" :model-value="draft.project" allow-clear allow-search :placeholder="t('templateEditor.selectHint', { field: label('relatedTask') })" :aria-label="label('relatedTask')" @update:model-value="onProjectChange"><a-option v-for="p in certifiableProjects" :key="p.id" :value="p.id">{{ p.id }} · {{ p.name }}</a-option></a-select>
+                <a-select id="certificate-project" :model-value="draft.project" allow-clear allow-search :placeholder="t('templateEditor.selectHint', { field: label('relatedTask') })" :aria-label="label('relatedTask')" @update:model-value="onProjectChange"><a-option v-for="option in certifiableProjects" :key="option.value" :value="option.value">{{ option.label }}</a-option></a-select>
               </a-form-item>
               <template v-if="selectedProject">
                 <a-form-item v-for="key in taskInfoKeys" :key="key">
@@ -673,7 +672,6 @@ async function confirmExport() {
 .row-actions { display: flex; align-items: center; gap: var(--mt-ds-space-3); white-space: nowrap; }
 .row-action, .identity-link { padding: 0; border: 0; background: transparent; color: var(--app-color-primary); font: inherit; font-weight: var(--mt-ds-weight-body); cursor: pointer; }
 .row-action:hover { text-decoration: underline; }
-.row-action--danger { color: rgb(var(--danger-6)); }
 .identity-link { color: var(--color-text-1); }
 .identity-link:hover, .identity-link:focus-visible { color: var(--app-color-primary); }
 .row-action:focus-visible, .identity-link:focus-visible, .row-more:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }

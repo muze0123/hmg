@@ -24,6 +24,9 @@ export interface SectionEntry {
 }
 
 export interface Item {
+  externalReviewConfigured?: boolean;
+  externalReview?: boolean;
+  externalReviewEmail?: string;
   tagOwners?: Record<string, string>;
   creator: string;
   handledBy: string[];

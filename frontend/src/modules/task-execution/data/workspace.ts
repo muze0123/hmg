@@ -120,9 +120,10 @@ function nextNumberedId(prefix: string, rows: { id: string }[]) {
   return `${prefix}-${String(max + 1).padStart(4, '0')}`;
 }
 export function syncExecutionSections(module: ExecutionModule) {
+  const issued = new Set(executionRecords[module].map(task => task.sectionItemId + ':' + task.sectionEntryId));
   const sectionType=module==='testing'?'test':moduleCode(module);
   for(const section of items.filter(section=>section.type===sectionType && section.executionSubmitted))for(const entry of section.entries || []) {
-    if(executionRecords[module].some(row=>row.sectionItemId===section.id && row.sectionEntryId===entry.id))continue;
+    if(issued.has(section.id + ':' + entry.id))continue;
     const parent=projects.value.find(parent=>parent.id===section.project);
     const template=templateRecords.value.find(template=>template.id===entry.template && template.type===moduleCode(module) && template.status==='completed');
     if(!parent || !template)continue;

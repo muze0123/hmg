@@ -131,9 +131,9 @@ pnpm dev         # 启动开发服务 http://127.0.0.1:5173
 
 ## 审批流程联调
 
-任务填写模版（5 类）、文档导出模版、证书管理的详情 / 审批页共用审批流程组件，位于处理时间线上方。默认本地记录另提供六组独立审批验收样例，不覆盖普通记录；旧记录仅显示有事件依据的单审核流程。
+填写模版（5 类）、导出模版、证书管理的详情 / 审批页共用审批流程组件，位于处理时间线上方。默认本地记录另提供六组独立审批验收样例，不覆盖普通记录；旧记录仅显示有事件依据的单审核流程。
 
-启用实例联调：前端 `VITE_HMG_WORKFLOW_ENABLED=true HMG_API_TARGET=http://127.0.0.1:4321 pnpm dev`，后端设置 `OPENDATA_WORKFLOW_URL`、`OPENDATA_WORKFLOW_SERVICE_TOKEN`，OpenData 开发服务设置匹配的 `WORKFLOW_SERVICE_TOKEN`。流程在 OpenData 配置，平台 hmg，表单 task-fill-template / document-export-template / certificate-management。桥接模式通过现有 ApiSession 登录，文档导出模版使用后端记录；任务填写模版和证书管理的业务内容目前仍属前端数据，不能视为完成了生产业务存储。启用桥接后不混入本地多级验收样例。
+启用实例联调：前端 `VITE_HMG_WORKFLOW_ENABLED=true HMG_API_TARGET=http://127.0.0.1:4321 pnpm dev`，后端设置 `OPENDATA_WORKFLOW_URL`、`OPENDATA_WORKFLOW_SERVICE_TOKEN`，OpenData 开发服务设置匹配的 `WORKFLOW_SERVICE_TOKEN`。流程在 OpenData 配置，平台 hmg，表单 task-fill-template / document-export-template / certificate-management。桥接模式通过现有 ApiSession 登录，导出模版使用后端记录；填写模版和证书管理的业务内容目前仍属前端数据，不能视为完成了生产业务存储。启用桥接后不混入本地多级验收样例。
 
 `pnpm verify` 包含审批状态机测试；运行开发预览后 `pnpm test:approval-flow` 验证三个模块、历史、转交、已读详情、驳回截断、撤回和窄屏布局（可用 HMG_UI_ORIGIN 指定预览地址）。后端与 OpenData 分别验证权限、幂等、租户隔离、并发版本和实际实例结果。
 

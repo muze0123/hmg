@@ -25,9 +25,9 @@ const editOpen = ref(false);
    任务审批中且当前用户为主任务审批人时显示三键（无论是否经列表【审批】携带 ?action=review 进入，
    从任务编号链接 / 【详情】进入同一详情页同样显示）；非审批人或状态已变化时不渲染。 */
 const reviewing = computed(() => !!record.value
-  && status.value === 'reviewing' && record.value.reviewer === MOCK_CURRENT_USER.name);
-const canWithdraw = computed(() => status.value === 'reviewing' && record.value?.owner === MOCK_CURRENT_USER.name);
-const canResubmit = computed(() => status.value === 'active' && !!record.value?.executionRework && record.value?.owner === MOCK_CURRENT_USER.name);
+  && status.value === 'reviewing' && [MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(record.value.reviewer || ''));
+const canWithdraw = computed(() => status.value === 'reviewing' && [MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(record.value?.owner || ''));
+const canResubmit = computed(() => status.value === 'active' && !!record.value?.executionRework && [MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(record.value?.owner || ''));
 const withdrawalVisible = ref(false);
 function confirmWithdrawal() {
   if (!canWithdraw.value || !record.value || busy.value) return;
@@ -48,7 +48,7 @@ function openApproval(result: 'completed' | 'rejected') {
 function closeApproval() { approval.value = undefined; opinion.value = ''; opinionError.value = false; }
 async function confirmApproval() {
   if (!approval.value || !reviewing.value || busy.value || !record.value) return;
-  if (!opinion.value.trim() || Array.from(opinion.value).length > 200) {
+  if ((approval.value === 'rejected' && !opinion.value.trim()) || Array.from(opinion.value).length > 200) {
     opinionError.value = true;
     nextTick(() => document.getElementById('project-approval-opinion')?.focus());
     return;
@@ -87,9 +87,9 @@ async function confirmApproval() {
   <TaskExecutionDrawer v-if="editOpen" v-model:visible="editOpen" :task-id="record.id" edit />
   <a-modal :visible="!!approval" :width="560" :title="approvalTitle" :mask-closable="false" :esc-to-close="!busy" :closable="!busy" @cancel="closeApproval">
     <a-form :model="{ opinion }" layout="vertical">
-      <a-form-item required :validate-status="opinionError ? 'error' : undefined" :help="opinionError ? t('projectApproval.required') : undefined">
+      <a-form-item :required="approval === 'rejected'" :validate-status="opinionError ? 'error' : undefined" :help="opinionError ? t('projectApproval.required') : undefined">
         <template #label><AppFieldLabel as="label" for="project-approval-opinion" :text="approvalLabel" /></template>
-        <a-textarea v-model="opinion" :textarea-attrs="{ id: 'project-approval-opinion', 'aria-label': approvalLabel, 'aria-required': true, 'aria-invalid': opinionError }" :max-length="200" show-word-limit :disabled="busy" :auto-size="{ minRows: 4, maxRows: 8 }" @input="opinionError = false" />
+        <a-textarea v-model="opinion" :textarea-attrs="{ id: 'project-approval-opinion', 'aria-label': approvalLabel, 'aria-required': approval === 'rejected', 'aria-invalid': opinionError }" :max-length="200" show-word-limit :disabled="busy" :auto-size="{ minRows: 4, maxRows: 8 }" @input="opinionError = false" />
       </a-form-item>
     </a-form>
     <template #footer><a-space>

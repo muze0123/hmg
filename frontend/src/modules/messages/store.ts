@@ -1,4 +1,5 @@
-import { computed, ref } from 'vue';
+import { currentApiUser } from '../../shared/api/hmg';
+import { computed, ref, watch } from 'vue';
 import { defineStore } from 'pinia';
 
 /**
@@ -51,7 +52,26 @@ const INITIAL_RECORDS: PlatformMessage[] = [
 export const useMessagesStore = defineStore('platform-messages', () => {
   const records = ref<PlatformMessage[]>(INITIAL_RECORDS.map(item => ({ ...item })));
   const unread = computed(() => records.value.filter(x => !x.read).length);
-  const arrival = ref<PlatformMessage | null>(null);
+  // 提示队列独立于持久化收件箱，刷新或登录不新增消息，也不修改已读状态。
+  const arrivals = ref<PlatformMessage[]>([]);
+  let initialized = false;
+  function showExamples() {
+    arrivals.value = INITIAL_RECORDS.filter(item => !item.announcement).slice(0, 3).map(item => ({ ...item }));
+  }
+  function initializeArrivals(inCenter: boolean) {
+    if (initialized) return;
+    initialized = true;
+    // 从通知新开的消息中心不重复弹出；用户主动刷新时仍展示。
+    const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+    if (!inCenter || navigation?.type === 'reload') showExamples();
+  }
+  watch(currentApiUser, user => {
+    if (user) showExamples();
+    else arrivals.value = [];
+  });
+  function dismiss(id: string) {
+    arrivals.value = arrivals.value.filter(item => item.id !== id);
+  }
   function simulate() {
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, '0');
@@ -63,7 +83,7 @@ export const useMessagesStore = defineStore('platform-messages', () => {
       time: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
     };
     records.value.unshift(item);
-    arrival.value = item;
+    arrivals.value.unshift(item);
   }
-  return { records, unread, arrival, simulate };
+  return { records, unread, arrivals, initializeArrivals, dismiss, simulate };
 });

@@ -1,3 +1,4 @@
+import { reactive } from 'vue';
 /**
  * 审计管理 — 领域类型与模块级静态 mock 数据。
  *
@@ -86,7 +87,7 @@ const ROWS: readonly AuditRow[] = [
   ['2026-10-12 14:02:58', '李四', 'admin', 'create', 'system', '系统参数', '审计保留期', '新建审计日志保留期配置，取值 180 天。', 'success'],
 ];
 
-export const auditRecords: AuditRecord[] = ROWS.map((row, index) => ({
+export const auditRecords: AuditRecord[] = reactive(ROWS.map((row, index) => ({
   id: `AUD-2026-${String(index + 1).padStart(4, '0')}`,
   time: row[0],
   actor: row[1],
@@ -97,7 +98,33 @@ export const auditRecords: AuditRecord[] = ROWS.map((row, index) => ({
   targetName: row[6],
   summary: row[7],
   result: row[8],
-}));
+})));
 
 /** 筛选下拉里的操作人（按姓名去重） */
 export const auditActors: string[] = [...new Set(auditRecords.map((record) => record.actor))];
+
+const examples = [...auditRecords];
+const local = import.meta.env.VITE_HMG_API_ENABLED !== 'true' && import.meta.env.VITE_HMG_WORKFLOW_ENABLED !== 'true';
+interface AuditQuery {actor:string; actionType:string; module:string; result:string; keyword:string; timeRange:string[]}
+export function fillAudit(q:AuditQuery,count:number) {
+  if(!local || count>=50 || q.keyword || !(q.actor || q.module || q.actionType || q.result || q.timeRange.length))return;
+  const options=examples.filter(row=>(!q.actionType || row.actionType===q.actionType) && (!q.module || row.module===q.module));
+  if(!options.length)return;
+  for(let i=count;i<50;i++){
+    const base=options[i%options.length]!;
+    const result=q.result==='failure' || q.result==='success'?q.result:base.result;
+    const who=examples.find(row=>row.actor===q.actor) || base;
+    auditRecords.push({...base,id:'AUD-2026-'+String(auditRecords.length+1).padStart(4,'0'),actor:who.actor,role:who.role,result,
+      time:(q.timeRange[0] || base.time.slice(0,10))+' 09:'+String(i).padStart(2,'0')+':00',
+      summary:result==='failure'?'操作未完成，请核查权限及输入参数。':base.result===result?base.summary:'操作已完成。'});
+  }
+}
+if(local){
+  const pairs=new Set<string>();
+  for(const {module,actionType} of examples)for(const result of ['success','failure']){
+    const key=module+actionType+result;
+    if(pairs.has(key))continue;
+    pairs.add(key);
+    fillAudit({module,actionType,result,keyword:'',actor:'',timeRange:[]},0);
+  }
+}

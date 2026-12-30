@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { PAGE_SIZES } from '../pagination';
 import { computed, ref, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { IconLeft, IconRight } from '@arco-design/web-vue/es/icon';
-const props = withDefaults(defineProps<{ current: number; pageSize: number; total: number; pageSizes?: number[] }>(), { pageSizes: () => [10, 20, 50, 100, 200] });
+const props = withDefaults(defineProps<{ current: number; pageSize: number; total: number; pageSizes?: readonly number[] }>(), { pageSizes: () => PAGE_SIZES });
 const emit = defineEmits<{ 'update:current': [value: number]; 'update:pageSize': [value: number] }>();
 const { t } = useI18n();
 const jumpId = useId();

@@ -130,7 +130,7 @@ class ApprovalFlowApiTest {
    .content("{\"revision\":0,\"taskId\":\"review\",\"action\":\"approve\",\"comment\":\"不能越权\"}"))
    .andExpect(status().isForbidden());
   var approved = json.readTree(mvc.perform(post(path + "/actions").header("Authorization", auth("a.reviewer"))
-   .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":0,\"taskId\":\"review\",\"action\":\"approve\",\"comment\":\"通过\"}"))
+   .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":0,\"taskId\":\"review\",\"action\":\"approve\"}"))
    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
   assertThat(approved.path("current").path("status").asText()).isEqualTo("completed");
   var second = submit(path, "{\"requestId\":\"second\",\"context\":{}}", "a.executor");

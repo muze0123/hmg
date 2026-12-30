@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { completeTaskQuery } from '../../../app/practiceTasks';
+import { flushWorkspace } from '../../../app/localWorkspace';
 import { executionActions } from '../../../shared/detailActions';
 import { appendReview, currentRejectionReason } from '../../../shared/executionDependencies';
 import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
@@ -65,11 +67,11 @@ function filterOptions(key: FieldKey): string[] {
 }
 function optionLabel(key: FieldKey, value: string) { return key === 'status' ? t(`taskStatus.${value}`) : key === 'priority' ? projectLabel(value) : value; }
 function cellText(row: Vehicle, key: FieldKey) { if (key === 'status') return isReturnedForRevision(row.projectId || '', row.status, row.returnedFromReview) ? t('taskWithdrawal.reworkStatus') : t(`taskStatus.${childDisplayStatus(row.projectId || '', row.status)}`); const value = String((key === 'id' ? row.projectId : row[key]) ?? ''); return value ? optionLabel(key, value) : '—'; }
-function applyFilters() { applied.value = { ...filterDraft }; page.value = 1; }
+function applyFilters() { applied.value = { ...filterDraft }; page.value = 1; completeTaskQuery('child', applied.value, rows.value.length, activeRelationship.value, 'vehicle'); }
 function resetFilters() { for (const key of FIELD_KEYS) delete filterDraft[key]; applied.value = {}; page.value = 1; }
 const hasApplied = computed(() => Object.values(applied.value).some(Boolean));
 /** 审批中行的操作按身份共存（2026-12-17 用户全局裁决）：当前用户=审批人时【详情】【撤回】【审批】三键同显。 */
-function canParticipate(row: Vehicle): boolean { return row.executor === MOCK_CURRENT_USER.name || !!row.assignments?.some(group => assignmentIsMine(group,MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId)); }
+function canParticipate(row: Vehicle): boolean { return [MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(row.executor) || !!row.assignments?.some(group => assignmentIsMine(group,MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId)); }
 function rowActions(row: Vehicle) {
   if (childDisplayStatus(row.projectId || '', row.status) === 'rejected') return ['edit'];
   return executionActions(childDisplayStatus(row.projectId || '',row.status), { locked: childLocked(row.projectId || '', row.status), participant: canParticipate(row), reviewer: row.reviewer === MOCK_CURRENT_USER.name || row.reviewer === MOCK_CURRENT_USER.accountId, returnedFromReview: row.returnedFromReview });
@@ -126,7 +128,7 @@ function closeApproval() {
   approvalResult.value = undefined; opinion.value = ''; approvalError.value = false;
 }
 
-const isCoordinator = computed(() => draft.value?.executor === MOCK_CURRENT_USER.name);
+const isCoordinator = computed(() => [MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(draft.value?.executor || ''));
 const canFill = computed(() => draft.value?.sectionExecutionSubmitted !== false && !childLocked(draft.value?.projectId || '', draft.value?.status || '') &&  !!draft.value?.templateSnapshot && (isCoordinator.value || draft.value.assignments?.some(group => assignmentIsMine(group,MOCK_CURRENT_USER.name,MOCK_CURRENT_USER.accountId)))
   && ['pending', 'submitting', 'active', 'rejected'].includes(draft.value.status)
   && ['execute', 'edit'].includes(String(route.params.mode)));
@@ -253,6 +255,7 @@ async function persist(nextStatus?: TaskStatus, submission = false) {
     if (nextStatus === 'completed') next.actual = now.slice(0, 10);
     commitVehicleTask(next, nextStatus === 'reviewing' ? 'review' : nextStatus === 'completed' ? 'approve' : nextStatus === 'rejected' ? 'reject' : submission ? 'execute' : 'draft', submission ? t('configurationMatrix.submissionComment') : opinion.value.trim());
     draft.value = JSON.parse(JSON.stringify(next)); dirty.value = false; opinion.value = '';
+    if (!nextStatus && !submission) await flushWorkspace();
     Message.success(t(submission ? nextStatus === 'reviewing' ? 'configurationMatrix.sentForReview' : 'configurationMatrix.submitted' : 'vehicle.saved'));
     return true;
   } catch { Message.error(t('vehicle.actionFailed')); return false; } finally { saving.value = false; }
@@ -265,7 +268,7 @@ function review(result: 'completed' | 'rejected') {
 }
 async function confirmApproval() {
   if (!canReview.value || !approvalResult.value || saving.value) return;
-  if (!opinion.value.trim() || Array.from(opinion.value).length > 200) {
+  if ((approvalResult.value === 'rejected' && !opinion.value.trim()) || Array.from(opinion.value).length > 200) {
     approvalError.value = true;
     nextTick(() => document.getElementById('vehicle-approval-input')?.focus());
     return;
@@ -306,7 +309,7 @@ function finishLeave(allow: boolean) {
         <a-table :columns="columns" :data="rows.slice((page - 1) * pageSize, page * pageSize)" :scroll="{ x: tableWidth }" :pagination="false" :bordered="false" row-key="id" @sorter-change="handleSort">
           <template #field="{ record, column }"><AppStatusTag v-if="column.dataIndex === 'status'" :role="statusRole(childDisplayStatus(record.projectId || '', record.status), 'vehicle')" :label="cellText(record, 'status')" /><AppStatusTag v-else-if="column.dataIndex === 'priority'" :role="priorityRoles[record.priority as TaskPriority]" :label="projectLabel(record.priority)" /><span v-else class="execution-cell-text" :class="{'is-task-number':column.dataIndex==='id'}" :title="cellText(record, column.dataIndex)">{{ cellText(record, column.dataIndex) }}</span></template>
           <template #action="{ record }"><a-space><a-link @click="go(record, 'detail')">{{ t('vehicle.detail') }}</a-link><a-link v-for="action in rowActions(record)" :key="action" @click="performAction(record, action)">{{ action === 'withdraw' ? t('taskWithdrawal.submissionAction') : t(`vehicle.${action}`) }}</a-link><TaskExportDialog v-if="record.status === 'completed'" :source="localWordExportSource(record, 'vehicle')" inline /></a-space></template>
-          <template #empty><a-empty :description="hasApplied ? t('vehicle.noMatch') : t('vehicle.empty')" /></template>
+          <template #empty><a-empty :description="hasApplied ? t('designSystem.listNoMatch') : t('designSystem.listEmpty')" /></template>
         </a-table><AppPagination v-model:current="page" v-model:page-size="pageSize" :total="rows.length" />
       </div>
     </template>
@@ -319,7 +322,7 @@ function finishLeave(allow: boolean) {
         <template v-if="!readonly || rowActions(draft).length || draft.status === 'completed' || draft.status === 'withdrawn'" #actions>
           <a-space v-if="!readonly">
             <a-button class="app-btn-neutral" :disabled="saving" @click="router.push('/tasks/vehicle')">{{ t('templates.cancel') }}</a-button>
-            <a-button type="outline" class="app-btn-neutral vehicle-draft-button" :loading="saving" :disabled="valuesRef?.imageBusy" @click="persist()">{{ t('vehicle.save') }}</a-button>
+            <a-button type="outline" class="app-btn-neutral vehicle-draft-button" :loading="saving" :disabled="valuesRef?.imageBusy" @click="persist()">{{ t('mergedExecution.save') }}</a-button>
             <a-button type="primary" :loading="saving" :disabled="!valuesRef?.hasMineFields || valuesRef?.mineSubmitted || valuesRef?.imageBusy" @click="submitCurrent">{{ t('vehicle.submit') }}</a-button>
           </a-space>
           <a-space v-else-if="rowActions(draft).length || draft.status === 'completed' || draft.status === 'withdrawn'">
@@ -341,7 +344,7 @@ function finishLeave(allow: boolean) {
       </TaskInformationSection>
       <div class="detail-block" role="region" :aria-label="t('vehicle.items')">
         <h2 class="section-heading">{{ t('vehicle.items') }}</h2>
-        <VehicleValues :key="draft.id" ref="valuesRef" v-model="draft" :readonly="readonly || saving" :manager="isCoordinator" :filling-mode="['execute','edit'].includes(String(route.params.mode)) && ['pending','submitting','active','rejected'].includes(draft.status)" :display-status="childDisplayStatus(draft.projectId || '', draft.status)" :actor="MOCK_CURRENT_USER.name" :actor-id="MOCK_CURRENT_USER.accountId" @change="dirty = true" @save="(done,review) => persist(review ? 'reviewing' : undefined, true).then(done)" />
+        <VehicleValues :key="`${draft.id}-${route.params.mode}`" ref="valuesRef" v-model="draft" :readonly="readonly || saving" :manager="isCoordinator" :filling-mode="['execute','edit'].includes(String(route.params.mode)) && ['pending','submitting','active','rejected'].includes(draft.status)" :display-status="childDisplayStatus(draft.projectId || '', draft.status)" :actor="MOCK_CURRENT_USER.name" :actor-id="MOCK_CURRENT_USER.accountId" @change="dirty = true" @save="(done,review) => persist(review ? 'reviewing' : undefined, true).then(done)" />
         <a-alert v-if="!draft.templateSnapshot" type="warning">{{ t('vehicleFill.missingTemplate') }}</a-alert>
       </div>
       <VehicleTimeline v-if="route.params.mode !== 'execute'" :record="current || draft" />
@@ -363,9 +366,9 @@ function finishLeave(allow: boolean) {
   @open="focusApproval"
 >
   <a-form :model="{ opinion }" layout="vertical" @submit-success="confirmApproval">
-    <a-form-item field="opinion" required :validate-status="approvalError ? 'error' : undefined" :help="approvalError ? t('vehicleApproval.required', { field: approvalLabel }) : undefined">
+    <a-form-item field="opinion" :required="approvalResult === 'rejected'" :validate-status="approvalError ? 'error' : undefined" :help="approvalError ? t('vehicleApproval.required', { field: approvalLabel }) : undefined">
       <template #label><AppFieldLabel as="label" for="vehicle-approval-input" context="editable" :text="approvalLabel" /></template>
-      <a-textarea v-model="opinion" :textarea-attrs="{ id: 'vehicle-approval-input', 'aria-label': approvalLabel, 'aria-required': true, 'aria-invalid': approvalError }" :max-length="200" show-word-limit :auto-size="{ minRows: 4, maxRows: 8 }" :disabled="saving" @input="approvalError = false" />
+      <a-textarea v-model="opinion" :textarea-attrs="{ id: 'vehicle-approval-input', 'aria-label': approvalLabel, 'aria-required': approvalResult === 'rejected', 'aria-invalid': approvalError }" :max-length="200" show-word-limit :auto-size="{ minRows: 4, maxRows: 8 }" :disabled="saving" @input="approvalError = false" />
     </a-form-item>
   </a-form>
   <template #footer><a-space><a-button class="app-btn-neutral" :disabled="saving" @click="closeApproval">{{ t('templates.cancel') }}</a-button><a-button type="primary" :loading="saving" @click="confirmApproval">{{ t('designSystem.confirm') }}</a-button></a-space></template>

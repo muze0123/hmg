@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { externalReviewConfig } from '../../sections/data/externalReview';
+import { items, type Item } from '../../sections/data/items';
 import SubtaskInformation from '../../sections/components/SubtaskInformation.vue';
 import { formatPercentage } from '../../../shared/percentage';
 import { subtaskConfigurationProgress } from '../data/configurationProgress';
@@ -21,7 +23,7 @@ function assignedTemplate(id: string) {
   const template = snapshot?.id === id ? snapshot : templateRecords.value.find(template => template.id === id);
   return template ? `${template.name} · ${template.version}` : id || '—';
 }
-const props = withDefaults(defineProps<{ record: Project; block: 'task' | 'vehicles' | 'regulations' | 'sections' | 'subtasks' | 'timeline'; inferCreation?: boolean; showSourceReference?: boolean; decisionLabels?: { approve: string; reject: string }; sectionCode?: string }>(), { inferCreation: true, showSourceReference: true });
+const props = withDefaults(defineProps<{ record: Project; block: 'task' | 'vehicles' | 'regulations' | 'sections' | 'subtasks' | 'timeline'; inferCreation?: boolean; showSourceReference?: boolean; decisionLabels?: { approve: string; reject: string }; sectionCode?: string; sectionItem?: Item }>(), { inferCreation: true, showSourceReference: true });
 // Load the same linked execution fixtures used by the filling pages on direct detail visits.
 if (props.block === 'sections') { syncConfiguredVehicles(); syncTechnicalSections();
   for (const module of ['testing', 'reports', 'certificates'] as const) syncExecutionSections(module); }
@@ -37,9 +39,12 @@ const overallProgress = computed(() => sumConfigurationProgress(Object.values(ta
 const visibleSubTasks = computed(() => props.sectionCode
   ? record.value.subTasks.filter(task => task.code === (props.sectionCode === 'test' ? 'testing' : props.sectionCode))
   : record.value.subTasks);
-const scopedOverallProgress = computed(() => props.sectionCode
-  ? sumConfigurationProgress(visibleSubTasks.value.map(task => taskProgress.value[task.code]!))
-  : overallProgress.value);
+const showReview = computed(() => visibleSubTasks.value.some(task => task.code === 'technical'));
+const review = computed(() => {
+  const section = props.sectionItem ?? items.find(item => item.project === record.value.id && item.type === 'technical');
+  return section?.type === 'technical' ? externalReviewConfig(section) : undefined;
+});
+const overallProgressText = computed(() => `${t('executionProgress.overall')} ${progressText(overallProgress.value)}`);
 function progressText(value: { completed: number; total: number; percent: number }) {
   return `${value.completed}/${value.total} · ${formatPercentage(value.percent)}`;
 }
@@ -85,24 +90,21 @@ const timeline = computed<TaskHistoryEvent[]>(() => {
   </dl></section>
   <section v-if="block === 'sections'" class="detail-panel"><h2>{{ t('executionDetail.subtaskInfo') }}</h2>
     <div v-if="!executed || !record.subTasks.length" class="empty-types"><AppFieldLabel class="app-field-label" :text="t('taskExecution.types')" /> <span>- -</span></div>
-    <!-- 分项详情视图（2026-12-18 用户裁决）：区块内不再重复「分项信息」文本，列表独占整行；
-         数据列表首列头保持「分项类型」，不渲染「配置项完成进度」总览行与进度条，仅展示当前分项任务类型的信息。
-         主任务详情等其它调用方（不传 sectionCode）保持原「任务类型」标签与总览进度。 -->
-    <div v-else-if="sectionCode" class="task-breakdown list-only">
-      <div class="task-type-content">
-        <div class="subtask-table-scroll"><table class="subtask-table"><thead><tr><th scope="col">{{ t('sections.sectionType') }}</th><th scope="col">{{ t('taskExecution.date') }}</th><th scope="col">{{ t('projects.executor') }}</th><th scope="col">{{ t('sectionExecution.reviewer') }}</th><th scope="col">{{ t('executionTable.template') }}</th><th scope="col">{{ t('executionProgress.configuration') }}</th><th scope="col">{{ t('executionProgress.status') }}</th></tr></thead><tbody>
-          <tr v-for="task in visibleSubTasks" :key="task.code"><td>{{ label(task.code) }}</td><td>{{ task.target || '- -' }}</td><td>{{ task.executor || '- -' }}</td><td>{{ task.reviewer || '- -' }}</td><td>{{ task.code === 'vehicle' ? assignedTemplate(task.template) : '- -' }}</td><td><div class="field-progress"><a-progress :percent="taskProgress[task.code]!.percent / 100" :stroke-width="12" :show-text="false" :aria-label="`${label(task.code)} ${progressText(taskProgress[task.code]!)}`" /><span>{{ progressText(taskProgress[task.code]!) }}</span></div></td><td><AppStatusTag :role="statusRole(displayStatus(task), 'projects')" :label="isReturnedForRevision(record.id, task.status, task.returnedFromReview) ? t('taskWithdrawal.reworkStatus') : t(`taskStatus.${displayStatus(task)}`)" /></td></tr>
-        </tbody></table></div>
-      </div>
-    </div>
     <div v-else class="task-breakdown">
-      <AppFieldLabel class="app-field-label task-type-label" :text="t('taskExecution.types')" />
-      <div class="task-type-content">
-        <div class="completion-overview"><span>{{ t('executionProgress.configuration') }} {{ progressText(scopedOverallProgress) }}</span><a-progress :percent="scopedOverallProgress.percent / 100" :stroke-width="12" :show-text="false" :aria-label="`${t('executionProgress.configuration')} ${progressText(scopedOverallProgress)}`" /></div>
-        <div class="subtask-table-scroll"><table class="subtask-table"><thead><tr><th scope="col">{{ t('taskExecution.types') }}</th><th scope="col">{{ t('taskExecution.date') }}</th><th scope="col">{{ t('projects.executor') }}</th><th scope="col">{{ t('sectionExecution.reviewer') }}</th><th scope="col">{{ t('executionTable.template') }}</th><th scope="col">{{ t('executionProgress.configuration') }}</th><th scope="col">{{ t('executionProgress.status') }}</th></tr></thead><tbody>
-          <tr v-for="task in visibleSubTasks" :key="task.code"><td>{{ label(task.code) }}</td><td>{{ task.target || '- -' }}</td><td>{{ task.executor || '- -' }}</td><td>{{ task.reviewer || '- -' }}</td><td>{{ task.code === 'vehicle' ? assignedTemplate(task.template) : '- -' }}</td><td><div class="field-progress"><a-progress :percent="taskProgress[task.code]!.percent / 100" :stroke-width="12" :show-text="false" :aria-label="`${label(task.code)} ${progressText(taskProgress[task.code]!)}`" /><span>{{ progressText(taskProgress[task.code]!) }}</span></div></td><td><AppStatusTag :role="statusRole(displayStatus(task), 'projects')" :label="isReturnedForRevision(record.id, task.status, task.returnedFromReview) ? t('taskWithdrawal.reworkStatus') : t(`taskStatus.${displayStatus(task)}`)" /></td></tr>
-        </tbody></table></div>
+      <div v-if="!sectionCode" class="completion-overview">
+        <span>{{ overallProgressText }}</span>
+        <a-progress :percent="overallProgress.percent / 100" :stroke-width="12" :show-text="false" :aria-label="overallProgressText" />
       </div>
+      <div class="subtask-table-scroll"><table class="subtask-table"><thead><tr><th scope="col">{{ sectionCode ? t('sections.sectionType') : t('taskExecution.types') }}</th><th scope="col">{{ t('taskExecution.date') }}</th><th scope="col">{{ t('projects.executor') }}</th><th scope="col">{{ t('sectionExecution.reviewer') }}</th><th scope="col">{{ t('executionTable.template') }}</th><th v-if="showReview" scope="col" class="review-column">{{ t('sectionExecution.externalReview') }}</th><th scope="col">{{ t('executionProgress.configuration') }}</th><th scope="col">{{ t('executionProgress.status') }}</th></tr></thead><tbody>
+        <tr v-for="task in visibleSubTasks" :key="task.code"><td>{{ label(task.code) }}</td><td>{{ task.target || '- -' }}</td><td>{{ task.executor || '- -' }}</td><td>{{ task.reviewer || '- -' }}</td><td>{{ task.code === 'vehicle' ? assignedTemplate(task.template) : '- -' }}</td>
+          <td v-if="showReview" class="review-cell">
+            <template v-if="task.code === 'technical' && review?.externalReview">
+              {{ t('sections.yes') }}<br>{{ review.externalReviewEmail || '- -' }}
+            </template>
+            <template v-else>- -</template>
+          </td>
+          <td><div class="field-progress"><a-progress :percent="taskProgress[task.code]!.percent / 100" :stroke-width="12" :show-text="false" :aria-label="`${label(task.code)} ${progressText(taskProgress[task.code]!)}`" /><span>{{ progressText(taskProgress[task.code]!) }}</span></div></td><td><AppStatusTag :role="statusRole(displayStatus(task), 'projects')" :label="isReturnedForRevision(record.id, task.status, task.returnedFromReview) ? t('taskWithdrawal.reworkStatus') : t(`taskStatus.${displayStatus(task)}`)" /></td></tr>
+      </tbody></table></div>
     </div>
   </section>
   <section v-if="block === 'timeline'" class="detail-panel"><h2>{{ t('executionDetail.timeline') }}</h2><a-empty v-if="!timeline.length" /><a-timeline v-else class="processing-timeline"><a-timeline-item v-for="event in timeline" :key="event.id"><div class="timeline-heading"><strong>{{ event.action === 'withdraw' && !event.taskCodes.length ? t(event.withdrawal?.scope === 'execution' ? 'taskWithdrawal.executionAction' : event.withdrawal?.source === 'opendata' ? 'taskWithdrawal.platformAction' : 'executionDetail.events.withdraw') : t(`executionDetail.events.${event.action}`) }}</strong><a-space v-if="event.taskCodes.length" wrap><a-tag v-for="code in event.taskCodes" :key="code">{{ label(code) }}</a-tag></a-space><time>{{ event.time }}</time></div><p class="event-description">{{ eventDescription(event) }}</p><p v-if="event.vehicle">{{ t('timelineContent.vehicle', { brand: event.vehicle.brand || '- -', series: event.vehicle.series || '- -', model: event.vehicle.model || '- -' }) }}</p><p v-if="event.regulations">{{ t('mainRegulations.title') }}：{{ event.regulations.region ? t(`templates.regions.${event.regulations.region}`) : '- -' }} / {{ event.regulations.country ? t(`templates.countries.${event.regulations.country}`) : '- -' }} · {{ event.regulations.laws.filter(Boolean).join('、') || '- -' }}</p><p v-for="config in event.taskConfigs" :key="config.code">{{ t(config.code === 'vehicle' ? 'timelineContent.config' : 'timelineContent.sectionConfig', { type: label(config.code), date: config.target || '- -', template: config.template ? assignedTemplate(config.template) : '- -' }) }}</p><p v-if="showSourceReference && event.sourceId"><router-link class="event-source" v-if="eventSourceRoute(event)" :to="eventSourceRoute(event)">{{ event.sourceId }}</router-link><span v-else>{{ event.sourceId }}</span></p><p v-if="event.comment" class="event-comment"><template v-if="decisionLabels && (event.action === 'approve' || event.action === 'reject')"><AppFieldLabel context="detail" colon :text="decisionLabels[event.action]" /> {{ event.comment }}</template><template v-else-if="event.action === 'void'">{{ t('timelineContent.voidReason', { comment: event.comment }) }}</template><template v-else>{{ t('timelineContent.opinion', { comment: event.comment }) }}</template></p></a-timeline-item></a-timeline></section>
@@ -114,16 +116,19 @@ const timeline = computed<TaskHistoryEvent[]>(() => {
 .summary dt,.summary dd{line-height:var(--mt-ds-line-body);font-size:var(--mt-ds-font-body)}
 .summary dt :deep(.mt-field-label){vertical-align:baseline}
 
-.task-breakdown{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:baseline;gap:var(--mt-ds-space-2);margin-top:var(--mt-ds-space-4)}.task-breakdown.list-only{grid-template-columns:minmax(0,1fr)}
-.task-type-content{min-width:0}
-.completion-overview{display:flex;align-items:center;gap:var(--mt-ds-space-6);min-height:var(--mt-ds-line-body);margin-bottom:var(--mt-ds-space-3)}
-.completion-overview>span{flex-shrink:0;line-height:var(--mt-ds-line-body)}
-.completion-overview :deep(.arco-progress){width:440px;max-width:60%;flex-shrink:1}
+.task-breakdown{min-width:0;margin-top:var(--mt-ds-space-4)}
+.completion-overview{display:flex;align-items:center;gap:var(--mt-ds-space-6);margin-bottom:var(--mt-ds-space-3)}
+.completion-overview>span{line-height:var(--mt-ds-line-body);font-variant-numeric:tabular-nums}
+.completion-overview :deep(.arco-progress){flex:0 1 440px;min-width:0}
 .subtask-table-scroll{overflow-x:auto}
 .subtask-table{width:100%;min-width:1100px;table-layout:fixed;border-collapse:collapse}
 .subtask-table th,.subtask-table td{text-align:left;font-weight:var(--mt-ds-weight-body);line-height:var(--mt-ds-line-body);padding:var(--mt-ds-space-3) var(--mt-ds-space-4);border-bottom:1px solid var(--app-divider);overflow-wrap:anywhere}
+.review-column{width:210px}
 .field-progress{display:flex;flex-direction:column;gap:var(--mt-ds-space-2);min-width:0}.field-progress span{font-variant-numeric:tabular-nums;white-space:nowrap}
 .subtask-table th{background:var(--app-table-header);color:var(--color-text-1)}
-@media(max-width:768px){.task-breakdown{grid-template-columns:1fr}.completion-overview{flex-wrap:wrap;gap:var(--mt-ds-space-3)}.completion-overview :deep(.arco-progress){max-width:100%;width:100%}.subtask-table{min-width:1100px}}
+@media(max-width:768px){
+  .completion-overview{flex-direction:column;align-items:stretch;gap:var(--mt-ds-space-2)}
+  .completion-overview :deep(.arco-progress){flex:none;width:100%}
+}
 :deep(.processing-timeline .arco-timeline-item:not(.arco-timeline-item-last)){padding-bottom:var(--mt-ds-space-6)}
 </style>

@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { sectionRows, legalNeedsAttention, legalAction, legalSubmitReady, legalSubmitBlockedReason, sectionHasEditableFields, sectionCanFill, sectionBlockedReason } from '../data/sectionExecution';
+import { completeTaskQuery } from '../../../app/practiceTasks';
+import { useListReturn } from '../../../shared/useListReturn';
+import { sectionRows, legalNeedsAttention, legalAction, sectionHasEditableFields, sectionCanFill, sectionBlockedReason } from '../data/sectionExecution';
+import TechnicalReviewAction from './TechnicalReviewAction.vue';
 import TaskExportDialog, { type TaskExportSource } from './TaskExportDialog.vue';
 import { childDisplayStatus, childLocked, isReturnedForRevision } from '../../projects/data/suspension';
 import { computed, nextTick, reactive, ref, watch } from 'vue';
@@ -25,7 +28,7 @@ interface Row {
   returnedFromReview?: boolean; progress?: string; reviewSummary?: string;
 }
 const props = defineProps<{ module: 'testing' | 'reports' | 'certificates' | 'technical'; rows: Row[]; exportSource?: (id: string) => TaskExportSource; withdrawTask?: (id: string, perspective: 'submitter' | 'approver') => boolean }>();
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const router = useRouter();
 const route = useRoute();
 const dimension = ref(route.query.dimension === 'legal' ? 'legal' : 'section');
@@ -54,7 +57,7 @@ const applied = ref<Partial<Record<Key, string>>>({});
 const page = ref(1), pageSize = ref(20) /* 2026-12-16 用户裁决：默认 20 条/页 */;
 const statusOrder:TaskStatus[]=['pending','active','submitting','reviewing','completed','rejected','withdrawn','voided'];
 const sortKey = ref<Key>(), direction = ref<'ascend' | 'descend'>();
-function search() { applied.value = { ...draft }; page.value = 1; }
+function search() { applied.value = { ...draft }; page.value = 1; completeTaskQuery('child', applied.value, results.value.length, activeRelationship.value, props.module, dimension.value==='section'); }
 function reset() { for (const key of filterOrder) delete draft[key]; applied.value = {}; page.value = 1; }
 function changeFilters(items: ColumnSettingsItem[]) {
   filters.value = items;
@@ -113,13 +116,14 @@ const visibleColumns = computed(() => columns.value.filter(item => item.visible)
 const tableColumns = computed<TableColumnData[]>(() => [
   ...visibleColumns.value.map((item): TableColumnData => ({ title: label(item.key as Key), dataIndex: item.key, slotName: 'field', ellipsis: item.key !== 'id', width: item.key === 'name' ? 280 : 180, fixed: item.key === (dimension.value === 'section' ? 'id' : 'regulation') ? 'left' as const : undefined,
     sortable: { sortDirections: ['ascend', 'descend'] as ('ascend' | 'descend')[], sortOrder: sortKey.value === item.key ? direction.value : '', sorter: (a, b, extra) => compare(a as unknown as Row, b as unknown as Row, item.key as Key, extra.direction) } })),
-  { title: t('sections.action'), slotName: 'actions', width: 170, fixed: 'right' },
+  { title: t('sections.action'), slotName: 'actions', width: props.module === 'technical' && dimension.value === 'legal' ? (locale.value === 'en-US' ? 370 : 240) : 170, fixed: 'right' },
 ]);
 function sort(key: string, order: string) { sortKey.value = ((filterOrder as readonly string[]).includes(key) || key === 'progress') ? key as Key : undefined; direction.value = order === 'ascend' || order === 'descend' ? order : undefined; page.value = 1; }
 /** 分项【执行】禁用原因文案（2026-12-25 用户裁决：上游未通过也显示入口，禁用+气泡提示）。 */
 function sectionDisabledTitle(module: 'technical' | 'testing' | 'reports' | 'certificates', id: string): string {
   const reason = sectionBlockedReason(module, id);
   if (!reason) return '';
+  if(reason.kind==='upstream' && reason.problems?.length) return reason.problems.map(problem=>t(`mergedExecution.dependency.${problem.reason}`,{...problem,source:t(`templateEditor.${problem.field}`)})).join('；');
   if (reason.kind === 'upstream' && reason.sources?.length) return t('mergedExecution.sectionBlockedUpstream', { sources: reason.sources.map(source => source === 'vehicle' ? t('sections.vehicle') : t(`executionList.modules.${source}`)).join('、') });
   if (reason.kind === 'identity') return t('mergedExecution.sectionBlockedIdentity');
   if (reason.kind === 'paused') return t('mergedExecution.sectionBlockedPaused');
@@ -166,6 +170,7 @@ async function exportRows() {
     exportOpen.value = false; Message.success(t('executionList.exportSuccess')); taskCenter.open('download');
   } catch { Message.error(t('sections.exportFailed')); } finally { exporting.value = false; }
 }
+useListReturn(page, pageSize, () => results.value.length, { dimension, activeRelationship, draft, applied, sortKey, direction, filters, columns });
 </script>
 <template>
   <div class="execution-list">
@@ -193,8 +198,10 @@ async function exportRows() {
       <div :id="`${module}-dimension-panel`" role="tabpanel" :aria-labelledby="`${module}-dimension-${dimension}`">
       <a-table row-key="id" :columns="tableColumns" :data="results.slice((page-1)*pageSize,page*pageSize)" :pagination="false" :bordered="false" :scroll="{ x: visibleColumns.reduce((sum,item) => sum + (item.key === 'name' ? 280 : 180), 170) }" @sorter-change="sort">
         <template #field="{record,column}"><AppStatusTag v-if="column.dataIndex === 'status' || column.dataIndex === 'priority'" :role="column.dataIndex === 'status' ? statusRole(childDisplayStatus(record.project, record.status), 'tasks') : record.priority === 'urgent' ? 'danger' : record.priority === 'high' ? 'warning' : record.priority === 'medium' ? 'info' : 'neutral'" :label="cell(record, column.dataIndex)" /><span v-else-if="column.dataIndex==='regulation' && regulations(record).length>1" class="regulation-summary"><span>{{ regulations(record)[0] }}</span><a-tooltip><template #content><div v-for="law in regulations(record)" :key="law">{{ law }}</div></template><a-tag class="regulation-count" size="small" tabindex="0" :aria-label="cell(record,'regulation')">+{{ regulations(record).length }}</a-tag></a-tooltip></span><span v-else class="execution-cell-text" :class="{'is-task-number':column.dataIndex==='id'}" :title="cell(record,column.dataIndex)">{{ cell(record,column.dataIndex) }}</span></template>
-        <template #actions="{record}"><div class="row-actions"><button type="button" @click="open(record,'view')">{{ t('sections.view') }}</button><button v-for="action in actions(record)" :key="action" type="button" :disabled="(action==='submit' && !legalSubmitReady(module,record.id)) || (dimension==='section' && action==='execute' && !!sectionBlockedReason(module,record.id))" :title="(action==='submit' && !legalSubmitReady(module,record.id))?t(legalSubmitBlockedReason(module,record.id)):(dimension==='section' && action==='execute' && sectionBlockedReason(module,record.id))?sectionDisabledTitle(module,record.id):undefined" @click="open(record,action)">{{ action === 'submit' ? t('vehicle.submit') : t(`sections.${action}`) }}</button><TaskExportDialog v-if="dimension === 'legal' && exportSource && record.status === 'completed' && !childLocked(record.project, record.status) && childDisplayStatus(record.project,record.status)==='completed'" :source="exportSource(record.id)" inline /></div></template>
-        <template #empty><a-empty :description="t(Object.values(applied).some(Boolean) ? 'executionList.noMatch' : 'executionList.empty')" /></template>
+        <template #actions="{record}"><div class="row-actions"><button type="button" @click="open(record,'view')">{{ t('sections.view') }}</button><button v-for="action in actions(record)" :key="action" type="button" :disabled="dimension==='section' && action==='execute' && !!sectionBlockedReason(module,record.id)" :title="(dimension==='section' && action==='execute' && sectionBlockedReason(module,record.id))?sectionDisabledTitle(module,record.id):undefined" @click="open(record,action)">{{ action === 'submit' ? t('vehicle.submit') : t(`sections.${action}`) }}</button>
+          <TechnicalReviewAction v-if="module==='technical' && dimension==='legal' && !childLocked(record.project,record.status) && record.status!=='voided'" :task-id="record.id" inline />
+          <TaskExportDialog v-if="dimension === 'legal' && exportSource && record.status === 'completed' && !childLocked(record.project, record.status) && childDisplayStatus(record.project,record.status)==='completed'" :source="exportSource(record.id)" inline /></div></template>
+        <template #empty><a-empty :description="Object.values(applied).some(Boolean) ? t('designSystem.listNoMatch') : t('designSystem.listEmpty')" /></template>
       </a-table>
       <AppPagination v-model:current="page" v-model:page-size="pageSize" :total="results.length" />
       </div>
@@ -226,7 +233,7 @@ async function exportRows() {
 .icon-button { display:inline-grid; flex:0 0 32px; width:32px; height:32px; padding:0; place-items:center; }
 .execution-list .list-panel :deep(.arco-table-th) { height:50px; padding:0 12px; background:var(--app-table-header); font-weight:400; white-space:nowrap; }
 .execution-list .list-panel :deep(.arco-table-td) { height:50px; padding:8px 12px; border-bottom:1px solid var(--app-divider); background:var(--app-surface); font-weight:400; white-space:nowrap; }
-.row-actions { display:flex; gap:var(--mt-ds-space-3); }
+.row-actions { display:flex; align-items:center; gap:var(--mt-ds-space-3); }
 .row-actions button { padding:0; border:0; background:transparent; color:var(--app-color-primary); font:inherit; font-weight:400; cursor:pointer; }
 .row-actions button:hover { text-decoration:underline; }
 .row-actions button:focus-visible { outline:2px solid var(--app-color-primary); outline-offset:2px; }

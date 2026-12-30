@@ -1,9 +1,9 @@
 import { createApprovalFlowExamples, updateExampleApprover, approvalExampleEvents, approvalExampleNames } from '../../../shared/approvalFlowExamples';
 import { computed, ref, toRaw, watch } from 'vue';
 import { currentApiUser, request, requestFile, type Kind } from '../../../shared/api/hmg';
-import type { ExportTemplateDocument, ExportTemplateEvent, ExportTemplateStatus } from './exportTemplateDocs';
+import { exportTemplateStatuses, type ExportTemplateDocument, type ExportTemplateEvent, type ExportTemplateStatus } from './exportTemplateDocs';
 import { MOCK_CURRENT_USER } from '../../projects/data/projects';
-import { completedFilingExamples, templateRecords } from './templates';
+import { completedFilingExamples, templateRecords, type TemplateRecord } from './templates';
 import { fixtureRegulationTemplateId } from './regulationMatching';
 import { readLocalExportTemplateChanges, saveLocalExportTemplateChange } from './localExportTemplateStorage';
 
@@ -42,9 +42,10 @@ const presetSources = [
   ['VEHICLE', 'TPL-1-3', '乘用车量产配置参数导出模版', 'COMPLETED', localAccount],
   ['VEHICLE', 'TPL-1-7', '乘用车变更配置参数导出模版', 'COMPLETED', localAccount],
   ['VEHICLE', 'TPL-1-3', '车型配置归档汇总导出模版', 'COMPLETED', localAccount],
+  ['TECHNICAL', fixtureRegulationTemplateId('technical', 'GB-2024-001'), '技术资料外部审核导出模版', 'COMPLETED', localAccount],
 ] as const satisfies readonly (readonly [Kind, string, string, ExportTemplateStatus, string])[];
 
-const presetInputs = [
+const presetInputs: {id:string; kind:Kind; name:string; status:ExportTemplateStatus; createdBy:string; version?:TemplateRecord}[] = [
   ...presetSources.map(([kind, templateId, name, status, createdBy], index) => ({
     id: `preset-${index + 1}`, kind, name, status, createdBy,
     version: templateRecords.value.find(record => record.id === templateId),
@@ -55,14 +56,26 @@ const presetInputs = [
     status: 'COMPLETED' as const, createdBy: localAccount, version,
   })),
 ];
+if (!exportTemplatesConnected) {
+  for (const kind of ['VEHICLE','TECHNICAL','TESTING','REPORT','CERTIFICATE'] as const) {
+    const sources=completedFilingExamples.filter(row=>row.type===kind.toLowerCase());
+    for(const status of exportTemplateStatuses) for(let i=0;i<50;i++) {
+      const version=sources[i%sources.length];
+      if (!version) continue;
+      const id='EXPORT-P-'+kind+'-'+status+'-'+i;
+      const name=version.name.replace(/填写模版$/, '导出模版')+' '+(exportTemplateStatuses.indexOf(status)+1)+'-'+String(i+1).padStart(2,'0');
+      presetInputs.push({id,kind,name,status,version,createdBy:localAccount});
+    }
+  }
+}
 const presets = presetInputs.flatMap<ExportTemplateDraft>(({ id, kind, name, status, createdBy, version }, index) => {
   const reviewer = localAccount;
   if (!version) return [];
   const field = version.entries.find(entry => kind === 'TECHNICAL' && (entry.fieldIdentifier ?? entry.id).endsWith('-mass'))
     ?? version.entries.find(entry => entry.format === 'text' || entry.format === 'number');
   if (!field) return [];
-  const createdAt = new Date(Date.UTC(2026, 10, 21 + index, 2)).toISOString();
-  const updatedAt = new Date(Date.UTC(2026, 10, 22 + index, 6)).toISOString();
+  const createdAt = new Date(Date.UTC(2026, 10, 21, 2, index)).toISOString();
+  const updatedAt = new Date(Date.UTC(2026, 10, 22, 6, index)).toISOString();
   const statusEvent = { DRAFT: 'draft', REVIEWING: 'submit', COMPLETED: 'approve', REJECTED: 'reject', WITHDRAWN: 'withdraw' } as const;
   const opinion = status === 'REJECTED' ? '请核对证书字段后重新提交。' : null;
   const updatedBy = status === 'COMPLETED' || status === 'REJECTED' ? reviewer : createdBy;
@@ -233,4 +246,33 @@ export async function copyExportTemplate(source: ExportTemplateDraft) {
   const copied: ExportTemplateDraft = { ...toRaw(source), approvalFlow: undefined, id: crypto.randomUUID(), name: `${Array.from(source.name).slice(0,95).join('')}（副本${Date.now()}）`, status: 'DRAFT', submitter: actor, createdBy: actor, updatedBy: actor, createdAt: now, updatedAt: now, opinion: null, history: [{action:'draft',actor,time:now}] };
   await upsertExportTemplate(copied);
   return copied;
+}
+
+interface PracticeExportQuery {
+  name: string; regulation?: string; filing?: string; status?: ExportTemplateStatus;
+  createdBy?: string; updatedBy?: string; createdAt: string[]; updatedAt: string[];
+}
+export async function fillExportQuery(kind:Kind, q:PracticeExportQuery, count:number) {
+  if (exportTemplatesConnected || count>=50 || q.name || !Object.values(q).some(item=>Array.isArray(item)?item.length:item)) return;
+  const match=exportTemplateDrafts.value.find(row=>row.kind===kind && (!q.filing || q.filing===row.versionKey) && (!q.regulation || row.regulation===q.regulation));
+  const version=templateRecords.value.find(row=>row.type===kind.toLowerCase() && row.status==='completed' && (!q.regulation || row.regulation===q.regulation));
+  if (!match && (!version || q.filing)) return;
+  const source=presets.find(row=>row.kind===kind && row.status===(q.status||'DRAFT') && !row.approvalFlow);
+  if(!source)return;
+  const created=q.createdAt?.[0] || q.updatedAt?.[0] || '2026-11-21';
+  const updated=q.updatedAt?.[0] && q.updatedAt[0]>created?q.updatedAt[0]:created;
+  if(q.updatedAt?.[1] && updated>q.updatedAt[1])return;
+  const createdAt=new Date(created+'T09:00:00').toISOString(),updatedAt=new Date(updated+'T16:00:00').toISOString();
+  const createdBy=q.createdBy||localAccount,updatedBy=q.updatedBy||createdBy;
+  const additions:ExportTemplateDraft[]=[];
+  for(let i=count;i<50;i++){
+    const id=crypto.randomUUID(),name=source.name+' '+id.slice(0,8);
+    const history=source.history.map((event,n)=>({...event,actor:n===source.history.length-1?updatedBy:createdBy,time:n===source.history.length-1?updatedAt:createdAt}));
+    additions.push({...source,id,name,createdAt,updatedAt,createdBy,updatedBy,submitter:createdBy,history,fileName:name+'.docx',
+      versionKey:match?.versionKey??JSON.stringify([version!.id,version!.version]),revision:match?.revision??version!.version,
+      versionName:match?.versionName??version!.name,regulation:match?.regulation??version!.regulation,
+      markers:match?.markers?.slice()??['{{'+version?.entries[0]?.id+'}}']});
+  }
+  exportTemplateDrafts.value.push(...additions);
+  await Promise.all(additions.map(row=>saveLocalExportTemplateChange(row.id,row)));
 }

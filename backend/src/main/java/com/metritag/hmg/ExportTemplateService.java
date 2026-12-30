@@ -201,9 +201,12 @@ public class ExportTemplateService {
    }
    default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown approval action");
   };
+  if ("reject".equals(action) && (opinion == null || opinion.isBlank())) {
+   throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Rejection requires a reason");
+  }
   if (("approve".equals(action) || "reject".equals(action))
-    && (opinion == null || opinion.isBlank() || opinion.codePointCount(0, opinion.length()) > 200)) {
-   throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Review opinion is required and must be at most 200 characters");
+    && opinion != null && opinion.codePointCount(0, opinion.length()) > 200) {
+   throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Review opinion must be at most 200 characters");
   }
   var now = OffsetDateTime.now(ZoneOffset.UTC);
   String history = appendHistory(view, new Event(action, actor.user(), now, opinion));

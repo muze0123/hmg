@@ -57,7 +57,7 @@ JWT 接入配置参考 Spring 官方文档：https://docs.spring.io/spring-secur
 
 ## OpenData 审批流程桥接
 
-本次三个表单使用同一服务端桥接：`task-fill-template`（任务填写模版）、`document-export-template`（文档导出模版）、`certificate-management`（证书管理）。流程定义仍在 OpenData「系统设置 → 流程配置」维护，平台代码为 `hmg`。HMG 不在业务页面另存一套审批配置。
+本次三个表单使用同一服务端桥接：`task-fill-template`（填写模版）、`document-export-template`（导出模版）、`certificate-management`（证书管理）。流程定义仍在 OpenData「系统设置 → 流程配置」维护，平台代码为 `hmg`。HMG 不在业务页面另存一套审批配置。
 
 - `OPENDATA_WORKFLOW_URL`：OpenData 工作流服务根地址，例如 `http://127.0.0.1:4318`，不含 `/api/workflow`。
 - `OPENDATA_WORKFLOW_SERVICE_TOKEN`：必须与 OpenData 的 `WORKFLOW_SERVICE_TOKEN` 相同。服务端使用此凭证转发认证身份，客户端不能传入审批经办人或租户。没有服务凭证时只转发当前已验证 JWT 的 Bearer token；OpenData 是否接受该 JWT 由真实鉴权适配决定，开发 Basic 账号不能伪装成 Bearer 用户。
@@ -73,4 +73,4 @@ JWT 接入配置参考 Spring 官方文档：https://docs.spring.io/spring-secur
 
 租户从 HMG 已认证身份推导；桥接持久化绑定按企业、表单、业务 ID 隔离，客户端不能指定其他流程实例 ID。只接受客户端 `context.formData`；`roles`、`projectRoles`、`responsible`、审批结论、项目状态等指派或路由上下文不能由前端伪造。目前显式成员指派可与开发 OpenData 服务联调。角色、项目角色及字段指派在真实用户中心/项目职责目录适配完成前保持未解析并阻断，不自动回退为当前用户。
 
-文档导出模版在后端保存并提交时自动启动流程，并根据平台运行/完成/驳回/撤回状态回写业务记录；已绑定后须通过本桥接办理，不能调用旧单审核 API。任务填写模版与证书管理目前没有对应的后端业务聚合，本桥接持久化它们的实例与轮次，业务详情仍按前端当前数据源呈现，不能声称其业务数据已完成后端持久化。服务端代理可验证协议及权限边界，但生产 JWT 信任关系、真实目录、消息回调和真实部署仍需与 OpenData 联调。WarmFlow 原生实例的转交若平台未实现对应原生 API，会明确拒绝，不能只改显示状态冒充成功。
+导出模版在后端保存并提交时自动启动流程，并根据平台运行/完成/驳回/撤回状态回写业务记录；已绑定后须通过本桥接办理，不能调用旧单审核 API。填写模版与证书管理目前没有对应的后端业务聚合，本桥接持久化它们的实例与轮次，业务详情仍按前端当前数据源呈现，不能声称其业务数据已完成后端持久化。服务端代理可验证协议及权限边界，但生产 JWT 信任关系、真实目录、消息回调和真实部署仍需与 OpenData 联调。WarmFlow 原生实例的转交若平台未实现对应原生 API，会明确拒绝，不能只改显示状态冒充成功。

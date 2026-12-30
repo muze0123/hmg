@@ -121,6 +121,8 @@ const PEOPLE = ['张三', '李四', '王五', '赵六'];
 /** 每个类型 7 条：覆盖 5 态，保留 2 条 completed 供分项执行抽屉引用。 */
 const STATUS_CYCLE = ['submitting', 'reviewing', 'completed', 'rejected', 'withdrawn', 'reviewing', 'completed'] as const;
 
+export const CONFIG_ITEM_MAX_LENGTH = 2000;
+
 export interface Entry { fieldIdentifier?: string; meaning?: string; unit?: string; applicability?: string; id: string; name: string; format: string; note: string; columns?: string[]; number?: string; tag?: string; partsCertificate?: string; vehicle?: string; technical?: string; testing?: string; report?: string }
 export interface TemplateRecord {
   approvalFlow?: ApprovalFlow;
@@ -187,7 +189,7 @@ export const FIELD_TO_REF_KEY: Record<string, string> = Object.fromEntries(
 
 /** Only preloaded fixtures receive these authored example histories. Never infer API audit events
  * from a terminal status: a future server contract must supply its own actor/time/opinion records. */
-function fixtureEvents(status: string, day: string, creator: string, updater: string, submitter: string): NonNullable<TemplateRecord['events']> {
+export function fixtureEvents(status: string, day: string, creator: string, updater: string, submitter: string): NonNullable<TemplateRecord['events']> {
   const events: NonNullable<TemplateRecord['events']> = [
     { action: 'created', actor: creator, time: `2025-11-${day} 09:00:00` },
     { action: 'draft', actor: creator, time: `2025-11-${day} 09:30:00` },
@@ -311,13 +313,21 @@ for (const [index, type] of types.entries()) {
 
 // Approved, explicitly linked applicability fixtures for main-task regulation inheritance.
 // Existing template records and user edits remain intact; only new deterministic fixture IDs are added.
+const legacyFixtureNames = new Map<string, { legacy: string; name: string }>();
+export function repairFixtureTemplateNames(records: TemplateRecord[]) {
+  for (const record of records) {
+    const known = legacyFixtureNames.get(record.id);
+    if (known && record.name === known.legacy) record.name = known.name;
+  }
+}
 for (const law of regulationCatalog) {
   for (const type of ['technical', 'testing', 'report', 'certificate']) {
     const base = templateRecords.value.find(row => row.type === type && row.status === 'completed')!;
     for (let variant = 1; variant <= (type === 'technical' ? 2 : 1); variant++) {
       const record: TemplateRecord = JSON.parse(JSON.stringify(base));
       record.id = fixtureRegulationTemplateId(type, law.id, variant);
-      record.name = `${law.id} · ${base.name}${variant === 2 ? ' Ⅱ' : ''}`;
+      record.name = `${base.name}${variant === 2 ? ' Ⅱ' : ''}`;
+      legacyFixtureNames.set(record.id, { legacy: `${law.id} · ${record.name}`, name: record.name });
       record.region = law.region; record.country = law.country; record.regulation = law.id;
       record.history = []; record.baseVersion = ''; record.version = 'V1.0.0';
       if (type !== 'technical') record.refTechnical = fixtureRegulationTemplateId('technical', law.id);
@@ -341,7 +351,8 @@ for (const law of regulationCatalog) {
       if (law.example) {
         const number=law.id.slice(-3);
         const label=type==='technical'?'技术资料':type==='testing'?'测试记录':type==='report'?'报告':'证书';
-        record.name=`法规${number}${label}填写模版${variant===2?' Ⅱ':''}`;
+        record.name=`${label}填写模版${variant===2?' Ⅱ':''}`;
+        legacyFixtureNames.set(record.id, { legacy: `法规${number}${label}填写模版${variant===2?' Ⅱ':''}`, name: record.name });
         if(type==='technical')record.entries[2]!.fieldIdentifier=`TECHNICAL-${law.id}-DESCRIPTION`;
         if(type==='report'){record.entries[1]!.name=`法规${number}技术资料引用`;record.entries[1]!.note=`自动引用${law.id}已审批通过的技术资料内容`;}
         if(type==='report')record.entries.push({id:`${record.id}-field-4`,fieldIdentifier:`REPORT-${law.id}-CONCLUSION`,number:'04',name:`法规${number}符合性结论`,format:'text',tag:'TAG-PROJECT',note:'填写当前法规的独立符合性结论'});
@@ -421,11 +432,13 @@ try { const deleted = JSON.parse(localStorage.getItem('hmg-template-deleted-v1')
 // These pending certificate examples retain both upstream bindings while leaving their description writable.
 for (const law of new Set(PENDING_EXECUTION_EXAMPLES.filter(row=>row.module==='certificates').map(row=>fixtureRegulationScope(row.project).regulations[0]!))) {
   const id = pendingCertificateTemplateId(law);
+  legacyFixtureNames.set(id, { legacy: `${law} · 证书说明填写模板`, name: '证书说明填写模板' });
   if (templateRecords.value.some(row=>row.id===id)) continue;
   const base = templateRecords.value.find(row=>row.id===fixtureRegulationTemplateId('certificate',law));
   if (!base) continue;
   const template: TemplateRecord = JSON.parse(JSON.stringify(base));
-  template.id = id; template.name = `${law} · 证书说明填写模板`; template.history = []; template.events = [];
+  template.id = id; template.name = '证书说明填写模板';
+  template.history = []; template.events = [];
   template.entries = template.entries.map((entry,index)=>({...entry,id:`${id}-field-${index+1}`}));
   const description=template.entries.at(-1);
   if (description) { delete description.technical; delete description.testing; delete description.report; delete description.vehicle; }
@@ -436,9 +449,10 @@ for (const row of templateRecords.value) {
   if (row.status !== 'completed' || row.referenceSnapshots) continue;
   try { row.referenceSnapshots = snapshotReferences(row, templateRecords.value).referenceSnapshots; } catch { /* Unresolvable legacy bindings remain unavailable for new tasks. */ }
 }
-watch(templateRecords, rows => { try { localStorage.setItem('hmg-template-governance-v1', JSON.stringify(rows)); } catch { /* Persistence is retried on the next edit. */ } }, { deep: true });
+repairFixtureTemplateNames(templateRecords.value);
+watch(templateRecords, rows => { try { localStorage.setItem('hmg-template-governance-v1', JSON.stringify(rows.filter(row => !row.id.startsWith('TPL-PRACTICE-')))); } catch { /* Persistence is retried on the next edit. */ } }, { deep: true });
 
 export function commitTemplateRecords(rows: TemplateRecord[]) {
-  localStorage.setItem('hmg-template-governance-v1', JSON.stringify(rows));
+  localStorage.setItem('hmg-template-governance-v1', JSON.stringify(rows.filter(row => !row.id.startsWith('TPL-PRACTICE-'))));
   templateRecords.value = rows;
 }

@@ -184,10 +184,15 @@ body .arco-form-item-status-error .arco-picker-focused:not(.arco-picker-disabled
 }
 .row-more-dropdown .arco-dropdown-option:not(.arco-dropdown-option-disabled):hover {
   background: var(--color-fill-2);
+}
+.row-more-dropdown .arco-dropdown-option:not(.arco-dropdown-option-disabled, .row-more-danger):hover {
   color: var(--app-accent);
 }
-.row-more-dropdown .arco-dropdown-option.row-more-danger,
-.row-more-dropdown .arco-dropdown-option.row-more-danger:hover { color: rgb(var(--danger-6)); }
+/* 操作列的删除文字在直显和更多菜单中使用同一危险色。 */
+.row-actions :is(.row-action--danger, .arco-btn-text.arco-btn-status-danger):not(:disabled, .arco-btn-disabled, .arco-btn-loading),
+.row-more-dropdown .arco-dropdown-option.row-more-danger:not(.arco-dropdown-option-disabled) {
+  color: var(--app-color-danger);
+}
 
 /* ---------------------------------------------------------------- 筛选条件栅栏（2026-11-09 用户裁决，2026-11-10 全站统一）
    上下结构：字段名称在上（12px/20，左对齐），组件在下（200px/32px，左对齐），两者间距 4px；
@@ -637,7 +642,19 @@ body .arco-textarea-wrapper.arco-textarea-disabled {
 }
 .tc-drawer .arco-alert.tc-note .arco-alert-body { font-size: 14px; line-height: 22px; }
 /* 空状态 caption：20px/400/28，并严格区分「暂无数据」与「搜索不到相关内容」（DESIGN.md · Empty） */
-.tc-drawer .arco-empty-description {
+:is(.arco-table, .message-list) .arco-empty {
+  padding: calc(2 * var(--mt-ds-space-6)) var(--mt-ds-space-4);
+  text-align: center;
+  white-space: normal;
+}
+:is(.arco-table, .message-list) .arco-empty-image {
+  color: var(--mt-ds-text-muted);
+  font-size: 48px;
+  line-height: 1;
+}
+:is(.arco-table, .message-list) .arco-empty-description {
+  margin-top: var(--mt-ds-space-3);
+  color: var(--mt-ds-text);
   font-size: 20px;
   font-weight: 400;
   line-height: 28px;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListReturn } from '../../../shared/useListReturn';
 import { regulationChoices } from '../../projects/data/regulationCatalog';
 import RejectionNotice from '../../../shared/components/RejectionNotice.vue';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
@@ -167,6 +168,7 @@ async function action(action:'save'|'submit'|'approve'|'reject'|'withdraw') {
   }catch(error){handle(error);}finally{busy.value=false;}
 }
 function fieldErrors(id:string) { return errors.value.filter(error=>error.path===id||error.path.startsWith(id+'.')).map(error=>t(`connected.validation.${error.code}`)).join(' / '); }
+if (!route.params.id) useListReturn(page, size, () => rows.value.length, { keyword, applied, statusFilter }, loading);
 </script>
 <template>
 <ApiSession><section class="connected-tasks">
@@ -176,7 +178,7 @@ function fieldErrors(id:string) { return errors.value.filter(error=>error.path==
     <template v-if="!creating">
       <form class="filter-panel" @submit.prevent="applied=keyword.trim();page=1"><a-select v-if="scope!=='MAIN'" v-model="statusFilter" :aria-label="t('connected.status')" :placeholder="t('sections.all')" allow-clear><a-option v-for="state in statusCodes" :key="state" :value="state">{{ t(`connected.states.${state}`) }}</a-option></a-select><div class="filter-field"><AppFieldLabel :text="t('connected.name')" for="api-task-search-input" context="filter" /><a-input id="api-task-search" :input-attrs="{id: 'api-task-search-input'}" v-model="keyword" class="app-filter-control" allow-clear /></div><a-button @click="keyword='';applied='';page=1">{{ t('connected.reset') }}</a-button><a-button type="primary" html-type="submit">{{ t('connected.search') }}</a-button></form>
       <section class="surface"><AppListToolbar :title="t('connected.tasks')"><template v-if="scope==='MAIN'" #actions><a-button type="primary" @click="creating=true">{{ t('connected.newTask') }}</a-button></template></AppListToolbar>
-        <a-table :data="rows.slice((page-1)*size,page*size)" row-key="id" :pagination="false" :bordered="false" :scroll="{x:750}"><template #columns><a-table-column :title="t('connected.name')" :width="240"><template #cell="{record}">{{ record.name }}</template></a-table-column><a-table-column :title="t('connected.status')" :width="120"><template #cell="{record}">{{ (record.node.reworkRequired || record.node.level !== 'MAIN' && record.node.state === 'WITHDRAWN') && record.state === 'ACTIVE' && !record.locked ? t('taskWithdrawal.reworkStatus') : t(`connected.states.${record.state}`) }}</template></a-table-column><a-table-column :title="t('connected.actions')" :width="180"><template #cell="{record}"><a-button type="text" @click="router.push({path:`/projects/${record.taskId}`,query:{node:record.node.id}})">{{ t('sections.view') }}</a-button><TaskExportDialog v-if="scope==='SUBTASK' && record.node.state==='COMPLETED' && !record.locked" :source="exportSource(record.taskId, record.node)" inline /></template></a-table-column></template><template #empty><a-empty :description="t('connected.empty')" /></template></a-table>
+        <a-table :data="rows.slice((page-1)*size,page*size)" row-key="id" :pagination="false" :bordered="false" :scroll="{x:750}"><template #columns><a-table-column :title="t('connected.name')" :width="240"><template #cell="{record}">{{ record.name }}</template></a-table-column><a-table-column :title="t('connected.status')" :width="120"><template #cell="{record}">{{ (record.node.reworkRequired || record.node.level !== 'MAIN' && record.node.state === 'WITHDRAWN') && record.state === 'ACTIVE' && !record.locked ? t('taskWithdrawal.reworkStatus') : t(`connected.states.${record.state}`) }}</template></a-table-column><a-table-column :title="t('connected.actions')" :width="180"><template #cell="{record}"><a-button type="text" @click="router.push({path:`/projects/${record.taskId}`,query:{node:record.node.id}})">{{ t('sections.view') }}</a-button><TaskExportDialog v-if="scope==='SUBTASK' && record.node.state==='COMPLETED' && !record.locked" :source="exportSource(record.taskId, record.node)" inline /></template></a-table-column></template><template #empty><a-empty :description="applied || statusFilter ? t('designSystem.listNoMatch') : t('designSystem.listEmpty')" /></template></a-table>
         <AppPagination v-model:current="page" v-model:page-size="size" :total="rows.length" />
       </section>
     </template>

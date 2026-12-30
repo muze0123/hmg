@@ -1,3 +1,4 @@
+import { computed, isReactive, toRaw } from 'vue';
 import type { Vehicle } from '../modules/vehicle/data/vehicle';
 import type { TemplateRecord } from '../modules/templates/data/templates';
 
@@ -6,6 +7,26 @@ export type ReferenceField = typeof REFERENCE_FIELDS[number];
 export type DependencyRecord = Vehicle & { project?: string; regulation?: string };
 interface Provider { rows: () => DependencyRecord[]; reset: (record: DependencyRecord) => void }
 const providers = new Map<string, Provider>();
+const projectIndexes = new WeakMap<Provider, ReturnType<typeof indexProjects>>();
+function indexProjects(provider: Provider) {
+  return computed(() => {
+    const groups = new Map<string, DependencyRecord[]>();
+    for (const row of provider.rows()) {
+      const id = row.project || row.projectId || '';
+      const rows = groups.get(id) || [];
+      rows.push(row);
+      groups.set(id,rows);
+    }
+    return groups;
+  });
+}
+function scopedSources(record: DependencyRecord, field: ReferenceField) {
+  const provider = providers.get(types[field]);
+  if (!provider) return [];
+  if (!isReactive(provider.rows())) return provider.rows();
+  if (!projectIndexes.has(provider)) projectIndexes.set(provider,indexProjects(provider));
+  return projectIndexes.get(provider)!.value.get(record.project || record.projectId || '') || [];
+}
 export function registerDependencyProvider(type: string, provider: Provider) {
   providers.set(type, provider);
   // Old task snapshots contain reference IDs but may omit their version. Only the
@@ -18,9 +39,9 @@ export function registerDependencyProvider(type: string, provider: Provider) {
       const candidates = (providers.get(types[field])?.rows() || []).filter(source =>
         (source.project || source.projectId) === (record.project || record.projectId)
         && (field === 'refVehicle' || source.regulation === record.regulation)
-        && source.template === template[field] && source.templateSnapshot,
+        && (source.templateSnapshot?.id || source.template) === template[field] && source.templateSnapshot,
       );
-      const versions = new Set(candidates.map(source => source.version));
+      const versions = new Set(candidates.map(source => source.templateSnapshot?.version || source.version));
       if (versions.size !== 1) continue;
       template.referenceSnapshots ??= {};
       template.referenceSnapshots[field] = clone(candidates[0]!.templateSnapshot!);
@@ -61,20 +82,38 @@ export function snapshotReferences(template: TemplateRecord, records: readonly T
   }
   return result;
 }
+/** A task's issued snapshot is authoritative; editable template metadata is not an execution binding. */
+const sourceTemplateId=(source:DependencyRecord)=>!source.template || source.template===source.templateSnapshot?.name ? source.templateSnapshot?.id : source.template;
+const sourceVersion=(source:DependencyRecord)=>source.version || source.templateSnapshot?.version;
 export function dependencySources(record: DependencyRecord, field: ReferenceField): DependencyRecord[] {
   const historical = record.approvedReferenceSources?.[field];
   if (['reviewing', 'completed', 'rejected'].includes(record.status) && historical?.length) return historical;
   const template = record.templateSnapshot;
   const id = template?.[field];
   if (!id) return [];
-  const version = template.referenceSnapshots?.[field]?.version;
-  // Legacy bindings without a recorded version cannot silently use the latest version.
-  if (!version) return [];
-  return (providers.get(types[field])?.rows() || []).filter(source =>
-    (source.project || source.projectId) === (record.project || record.projectId)
-    && (field === 'refVehicle' || source.regulation === record.regulation)
-    && source.template === id && source.version === version,
-  );
+  const pinned=template.referenceSnapshots?.[field];
+  if(pinned && pinned.id!==id) return [];
+  const candidates=scopedSources(record,field).filter(source=>
+    (source.project || source.projectId)===(record.project || record.projectId)
+    && (field==='refVehicle' || source.regulation===record.regulation)
+    && sourceTemplateId(source)===id);
+  const version=pinned?.version;
+  if(version) return candidates.filter(source=>sourceVersion(source)===version);
+  // Restored/newly issued tasks can appear after providers register. Recover an absent
+  // pin only from one actual issued source, never from the template catalogue or latest version.
+  return candidates.length===1 && !!candidates[0]!.templateSnapshot?.version && sourceVersion(candidates[0]!)===candidates[0]!.templateSnapshot!.version ? candidates : [];
+}
+export type DependencyProblem = { field:ReferenceField; reason:'missing'|'template'|'version'|'ambiguous'|'unapproved'|'chain'; expected:string; actual:string };
+export function dependencyProblems(record:DependencyRecord):DependencyProblem[] {
+  return pendingDependencies(record).map(field=>{
+    const template=record.templateSnapshot!;const pinned=template.referenceSnapshots?.[field];
+    const scoped=scopedSources(record,field).filter(source=>(source.project || source.projectId)===(record.project || record.projectId) && (field==='refVehicle' || source.regulation===record.regulation));
+    const matches=dependencySources(record,field);
+    const expected=`${pinned?.name || template[field]} / ${pinned?.version || '—'}`;
+    const actual=scoped.map(source=>`${source.templateSnapshot?.name || sourceTemplateId(source)} / ${sourceVersion(source)}`).join('、') || '—';
+    const reason:DependencyProblem['reason']=!scoped.length?'missing':!scoped.some(source=>sourceTemplateId(source)===template[field])?'template':!matches.length?'version':matches.length>1?'ambiguous':matches[0]!.status!=='completed'?'unapproved':'chain';
+    return {field,reason,expected,actual};
+  });
 }
 export function pendingDependencies(record: DependencyRecord, ancestors: ReadonlySet<string> = new Set()): ReferenceField[] {
   const identity = `${record.project || record.projectId}:${record.template}@${record.version}:${record.id}`;
@@ -138,8 +177,19 @@ let transactionDepth = 0;
 /** Synchronous browser-store writes commit or restore the whole rework cascade. */
 export function executionTransaction<T>(action: () => T): T {
   if (transactionDepth) return action();
-  const backups = [...providers.values()].map(provider => ({ provider, rows: clone(provider.rows()) }));
-  const states = [...transactionStates.values()].map(state => ({ state, value: clone(state.read()) }));
+  // Keep shared, pinned template graphs shared in the rollback copy, including File attachments.
+  const seen = new WeakMap<object,unknown>();
+  function backup<T>(value:T):T {
+    if (!value || typeof value!=='object' || value instanceof Blob) return value;
+    const raw = toRaw(value);
+    if (seen.has(raw)) return seen.get(raw) as T;
+    const result = (Array.isArray(raw) ? [] : {}) as Record<string,unknown>;
+    seen.set(raw,result);
+    for (const key of Object.keys(raw)) if (key!=='__proto__') result[key]=backup((raw as Record<string,unknown>)[key]);
+    return result as T;
+  }
+  const backups = [...providers.values()].map(provider => ({ provider, rows: backup(provider.rows()) }));
+  const states = [...transactionStates.values()].map(state => ({ state, value: backup(state.read()) }));
   const keys = ['hmg-section-execution-v1', 'hmg-vehicle-v4', 'hmg-technical-execution-v1', 'hmg-execution-workspaces-v3'];
   const storage = keys.map(key => ({ key, value: localStorage.getItem(key) }));
   transactionDepth++;

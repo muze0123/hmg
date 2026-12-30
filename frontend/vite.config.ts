@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vite';
+import { reviewHandler } from '../backend/local-review.mjs';
+import { defineConfig, type ViteDevServer, type PreviewServer } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { vitePluginForArco } from '@arco-plugins/vite-vue';
 
@@ -13,8 +14,15 @@ import { vitePluginForArco } from '@arco-plugins/vite-vue';
 const vueOfficeEntry = (pkg: string, file: string) =>
   fileURLToPath(new URL(`./node_modules/@vue-office/${pkg}/lib/v3/${file}`, import.meta.url));
 
+const localReview = {
+  name: 'hmg-local-technical-review',
+  configureServer(server: ViteDevServer) { server.middlewares.use(reviewHandler()); },
+  configurePreviewServer(server: PreviewServer) { server.middlewares.use(reviewHandler()); },
+};
+
 export default defineConfig({
   plugins: [
+    localReview,
     vue(),
     vitePluginForArco({ style: 'css' }),
   ],

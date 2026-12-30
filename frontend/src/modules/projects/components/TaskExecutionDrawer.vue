@@ -5,9 +5,9 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 
 import { useI18n } from 'vue-i18n';
 import { Message } from '@arco-design/web-vue';
-import { REGULATION_REGIONS, REGULATION_COUNTRIES, MAX_TASK_REGULATIONS, regulationCatalog, regulationsForCountry, validRegulationScope } from '../data/regulationCatalog';
+import { REGULATION_REGIONS, REGULATION_COUNTRIES, regulationCatalog, regulationsForCountry, validRegulationScope } from '../data/regulationCatalog';
 import { protectedMainRegulations, synchronizeMainSections } from '../data/regulationIntegration';
-import { IconPlus, IconMinus, IconLeft } from '@arco-design/web-vue/es/icon';
+import RegulationMultiSelect from './RegulationMultiSelect.vue';
 import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import { projects, TASK_CODES, MOCK_CURRENT_USER, people, syncProjectApproval, type SubTask } from '../data/projects';
@@ -31,7 +31,7 @@ const vehicleOptions = [
 const vehicleTemplates = computed(() => templateRecords.value.filter(template => template.type === 'vehicle' && template.status === 'completed' && !template.disabled));
 const savedDraft = record.value?.executionDraft;
 const initialLaws = savedDraft?.regulations ?? record.value?.regulations ?? [];
-const form = reactive({ regulationRegion: savedDraft?.regulationRegion ?? record.value?.regulationRegion ?? '', regulationCountry: savedDraft?.regulationCountry ?? record.value?.regulationCountry ?? '', lawRows: (initialLaws.length ? initialLaws : ['']).map(law => ({ id: crypto.randomUUID(), law })), brand: savedDraft?.brand ?? record.value?.brand ?? '', series: savedDraft?.series ?? record.value?.series ?? '', model: savedDraft?.model ?? record.value?.model ?? '', tasks: TASK_CODES.map(code => {
+const form = reactive({ regulationRegion: savedDraft?.regulationRegion ?? record.value?.regulationRegion ?? '', regulationCountry: savedDraft?.regulationCountry ?? record.value?.regulationCountry ?? '', regulations: [...new Set(initialLaws.filter(Boolean))], brand: savedDraft?.brand ?? record.value?.brand ?? '', series: savedDraft?.series ?? record.value?.series ?? '', model: savedDraft?.model ?? record.value?.model ?? '', tasks: TASK_CODES.map(code => {
   const draftTask = savedDraft?.tasks.find(item => item.code === code);
   if (draftTask) return { ...draftTask, enabled: code === 'vehicle' || draftTask.enabled, executor: draftTask.executor || '', reviewer: draftTask.reviewer || '', template: code === 'vehicle' ? draftTask.template : '' };
   const existing = record.value?.subTasks.find(item => item.code === code);
@@ -46,38 +46,19 @@ function applyScopeChange() {
   if (!scopeChange.value) return;
   form[scopeChange.value.field] = scopeChange.value.value;
   if (scopeChange.value.field === 'regulationRegion') form.regulationCountry = '';
-  form.lawRows = [{ id: crypto.randomUUID(), law: '' }];
+  form.regulations = [];
   scopeChange.value = undefined; formRef.value?.clearValidate();
 }
 function changeScope(field: 'regulationRegion' | 'regulationCountry', value: unknown) {
   const next = String(value ?? ''); if (form[field] === next) return;
   if ((record.value?.regulations ?? []).some(law => protectedLaws.value.has(law))) { Message.warning(t('mainRegulations.protected')); return; }
   scopeChange.value = { field, value: next };
-  if (!form.lawRows.some(row => row.law)) applyScopeChange();
+  if (!form.regulations.length) applyScopeChange();
 }
-function addLaw(index: number) {
-  if (busy.value || !form.regulationCountry || form.lawRows.length >= MAX_TASK_REGULATIONS) return;
-  form.lawRows.splice(index + 1, 0, { id: crypto.randomUUID(), law: '' }); formRef.value?.clearValidate();
+function updateRegulations(codes: string[]) {
+  form.regulations = codes;
+  formRef.value?.validateField('regulations');
 }
-function setLaw(index: number, value: unknown) {
-  const row = form.lawRows[index]; if (!row) return;
-  if (row.law && protectedLaws.value.has(row.law)) { Message.warning(t('mainRegulations.protected')); return; }
-  row.law = String(value ?? '');
-}
-function removeLaw(index: number) {
-  const row = form.lawRows[index]; if (!row || form.lawRows.length === 1) return;
-  if (protectedLaws.value.has(row.law)) { Message.warning(t('mainRegulations.protected')); return; }
-  form.lawRows.splice(index, 1); formRef.value?.clearValidate();
-}
-/* 法规行校验：必填语义写在规则层（渲染首行红星），消息统一走自定义 validator——
-   空值报「请选择法规编号」，不得触发 Arco 默认的「lawRows.0.law 是必填项」（2026-12-17 用户裁决）。 */
-const lawRules = (index: number) => [{ required: true, validator: (value: unknown, callback: (message?: string) => void) => {
-  const law = String(value ?? '');
-  if (!law) return callback(t('taskExecution.selectRequired', { field: t('mainRegulations.law') }));
-  if (!regulationOptions.value.some(row => row.id === law)) return callback(t('mainRegulations.invalid'));
-  if (form.lawRows.some((row, other) => index !== other && row.law === law)) return callback(t('mainRegulations.duplicate'));
-  callback();
-} }];
 const seriesOptions = computed(() => vehicleOptions.find(item => item.brand === form.brand)?.series || []);
 const modelOptions = computed(() => seriesOptions.value.find(item => item.name === form.series)?.models || []);
 const initial = ref(JSON.stringify(form));
@@ -89,8 +70,8 @@ const leaveVisible = ref(false);
    在 OpenData 系统平台维护该「区域 / 国家」下的法规信息，阻止提交。 */
 const noLawsVisible = ref(false);
 const noLawsScope = computed(() => ({
-  region: t(`templates.regions.${form.regulationRegion}`),
-  country: t(`templates.countries.${form.regulationCountry}`),
+  region: form.regulationRegion ? t(`templates.regions.${form.regulationRegion}`) : '',
+  country: form.regulationCountry ? t(`templates.countries.${form.regulationCountry}`) : '',
 }));
 
 function requestClose() {
@@ -124,7 +105,7 @@ async function save(submit: boolean) {
   // Vehicle configuration is mandatory, including when reopening older drafts.
   const vehicleTask = form.tasks.find(task => task.code === 'vehicle');
   if (vehicleTask) vehicleTask.enabled = true;
-  const laws = form.lawRows.map(row => row.law);
+  const laws = [...form.regulations];
   if ((record.value.regulations ?? []).some(law => !laws.includes(law) && protectedLaws.value.has(law))) { Message.warning(t('mainRegulations.protected')); return; }
   if (submit) {
     // 选中国家下无法规编号：优先于表单校验弹窗提醒维护，阻止提交（2026-12-17 用户裁决）。
@@ -296,14 +277,10 @@ async function save(submit: boolean) {
         <a-form-item field="regulationRegion" :rules="required(t('mainRegulations.region'))"><template #label><AppFieldLabel colon :text="t('mainRegulations.region')" /></template><a-select :model-value="form.regulationRegion || undefined" allow-search allow-clear :aria-label="t('mainRegulations.region')" :placeholder="t('taskExecution.select')" @update:model-value="changeScope('regulationRegion', $event)"><a-option v-for="region in REGULATION_REGIONS" :key="region" :value="region" :label="t(`templates.regions.${region}`)">{{ t(`templates.regions.${region}`) }}</a-option></a-select></a-form-item>
         <a-form-item field="regulationCountry" :rules="required(t('mainRegulations.country'))"><template #label><AppFieldLabel colon :text="t('mainRegulations.country')" /></template><a-select :model-value="form.regulationCountry || undefined" allow-search allow-clear :disabled="!form.regulationRegion" :aria-label="t('mainRegulations.country')" :placeholder="t('taskExecution.select')" @update:model-value="changeScope('regulationCountry', $event)"><a-option v-for="country in countries" :key="country" :value="country" :label="t(`templates.countries.${country}`)">{{ t(`templates.countries.${country}`) }}</a-option></a-select></a-form-item>
       </div>
-      <div class="regulation-rows">
-        <p v-if="form.lawRows.some(row => protectedLaws.has(row.law))" class="regulation-hint">{{ t('mainRegulations.protected') }}</p>
-        <div v-for="(row,index) in form.lawRows" :key="row.id" class="regulation-row">
-          <a-form-item :field="`lawRows.${index}.law`" :hide-label="index > 0" :hide-asterisk="index > 0" :class="{ 'regulation-continuation': index > 0 }" :rules="lawRules(index)"><template v-if="index === 0" #label><AppFieldLabel colon :text="t('mainRegulations.law')" /></template><a-select :model-value="row.law || undefined" allow-search allow-clear :disabled="!form.regulationCountry || protectedLaws.has(row.law)" :aria-label="`${t('mainRegulations.law')} ${index + 1}`" :placeholder="t('taskExecution.select')" @update:model-value="setLaw(index,$event)"><a-option v-for="law in regulationOptions" :key="law.platformId" :value="law.id" :label="law.label" :disabled="form.lawRows.some(other => other.id !== row.id && other.law === law.id)">{{ law.label }}</a-option></a-select></a-form-item>
-          <a-tooltip :content="t('mainRegulations.limit')" :disabled="form.lawRows.length < MAX_TASK_REGULATIONS"><a-button class="app-btn-neutral regulation-row-action" shape="square" :disabled="busy || !form.regulationCountry || form.lawRows.length >= MAX_TASK_REGULATIONS" :aria-label="t('mainRegulations.add', { row: index + 1 })" @click="addLaw(index)"><IconPlus /></a-button></a-tooltip>
-          <a-button v-if="form.lawRows.length > 1" class="app-btn-neutral regulation-row-action" shape="square" :disabled="busy || protectedLaws.has(row.law)" :aria-label="t('mainRegulations.remove', { row: index + 1 })" @click="removeLaw(index)"><IconMinus /></a-button>
-        </div>
-        <p v-if="form.regulationCountry && !regulationOptions.length" class="regulation-alert">{{ t('mainRegulations.noLaws') }}</p>
+      <div class="vehicle-fields regulation-fields">
+        <RegulationMultiSelect :key="form.regulationCountry" :model-value="form.regulations"
+          :country="form.regulationCountry" :options="regulationOptions" :protected-laws="protectedLaws"
+          :disabled="busy || !canSave || !form.regulationCountry" @update:model-value="updateRegulations" />
       </div>
     </section>
     <section class="execution-panel"><h2>{{ t('executionDetail.subtaskInfo') }}</h2>
@@ -369,25 +346,7 @@ h2 { font-size: var(--mt-ds-font-title); line-height: var(--mt-ds-line-title); f
 .execution-template-version { flex-shrink: 0; color: var(--color-text-3); }
 :global(.arco-select-option:has(.execution-template-option) .arco-select-option-content) { display: block; flex: 1; min-width: 0; width: 100%; }
 .execution-template-select :deep(.arco-select-view-value) { flex:1; min-width:0; width:100%; }
-.regulation-rows { margin-top: var(--mt-ds-space-4); display: flex; flex-direction: column; gap: var(--mt-ds-space-3); }
-.regulation-row { display: flex; align-items: flex-start; gap: var(--mt-ds-space-2); }
-.regulation-row :deep(.arco-form-item) { display: grid; grid-template-columns: var(--execution-label-width) minmax(0,400px); gap: var(--mt-ds-space-2); width: auto; }
-.regulation-row :deep(.arco-form-item-label-col) { display: flex; justify-content: flex-end; text-align: right; margin: 0; line-height: var(--mt-ds-control-height); }
-.regulation-row :deep(.arco-form-item-wrapper-col) { width: 400px; max-width: 100%; }
-.regulation-row :deep(.arco-form-item) { min-width: 0; flex-shrink: 1; }
-.regulation-hint { color: var(--color-text-3); margin: 0; }
-/* 国家下无法规：红色提醒，位于法规编号控件下方并与其左对齐（2026-12-17 用户裁决）——
-   复用 .regulation-row form-item 的 grid（label 列 + gap + 控件列），空占位对齐控件列起点。 */
-.regulation-alert {
-  display: grid;
-  grid-template-columns: var(--execution-label-width) minmax(0, 400px);
-  gap: var(--mt-ds-space-2);
-  color: var(--app-color-danger);
-  margin: 0;
-}
-.regulation-alert::before { content: ''; }
+.regulation-fields { margin-top: var(--mt-ds-space-4); }
 .execution-form:lang(en) { --execution-label-width: 10em; }
-.vehicle-fields :deep(.arco-form-item-label), .regulation-row :deep(.arco-form-item-label) { justify-content: flex-end; white-space: nowrap; }
-.regulation-row :deep(.arco-form-item-wrapper-col) { grid-column: 2; }
-.regulation-row-action { width: var(--mt-ds-control-height); height: var(--mt-ds-control-height); flex: 0 0 var(--mt-ds-control-height); padding: 0; }
+.vehicle-fields :deep(.arco-form-item-label) { justify-content: flex-end; white-space: nowrap; }
 </style>

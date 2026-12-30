@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { completeTaskQuery } from '../../../app/practiceTasks';
+import { useListReturn } from '../../../shared/useListReturn';
 import ConfirmDialog from '../../../shared/components/ConfirmDialog.vue';
 import AppFieldLabel from '../../../design/components/AppFieldLabel.vue';
 import AppPagination from '../../../design/components/AppPagination.vue';
@@ -76,10 +78,10 @@ function rowActions(record: Project): { key: string; label: string; onClick: () 
   // 已驳回：审批驳回后需返工（2026-12-17 用户裁决：已驳回也属于待处理），编辑复用执行抽屉回显并重新提交。
   if (status === 'rejected') actions.push({ key: 'edit', label: t('projects.edit'), onClick: () => executeTask(record, true) });
   // 主任务已撤回是负责人可编辑重提的唯一例外；其下级仍为只读闩锁。
-  if (record.executionRework && status === 'active' && record.owner === user) actions.push({ key: 'edit', label: t('projects.edit'), onClick: () => executeTask(record, true) });
+  if (record.executionRework && status === 'active' && [MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(record.owner)) actions.push({ key: 'edit', label: t('projects.edit'), onClick: () => executeTask(record, true) });
   if (status === 'reviewing') {
-    if (record.owner === user) actions.push({ key: 'withdraw', label: t('taskWithdrawal.executionAction'), onClick: () => requestWithdrawal(record) });
-    if (record.reviewer === user) actions.push({ key: 'review', label: t('projectApproval.review'), onClick: () => router.push({ path: `/projects/${record.id}`, query: { action: 'review' } }) });
+    if ([MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(record.owner)) actions.push({ key: 'withdraw', label: t('taskWithdrawal.executionAction'), onClick: () => requestWithdrawal(record) });
+    if ([MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(record.reviewer || '')) actions.push({ key: 'review', label: t('projectApproval.review'), onClick: () => router.push({ path: `/projects/${record.id}`, query: { action: 'review' } }) });
   }
   // 暂停列表复制入口，保留代码供后续恢复。
   // actions.push({ key: 'copy', label: t('projects.copy'), onClick: () => openCopy(record) });
@@ -90,7 +92,7 @@ const withdrawalVisible = ref(false);
 const withdrawalId = ref('');
 const withdrawalRecord = computed(() => projects.value.find(task => task.id === withdrawalId.value));
 function requestWithdrawal(record: Project) {
-  if (recordStatus(record) !== 'reviewing' || record.owner !== MOCK_CURRENT_USER.name) return;
+  if (recordStatus(record) !== 'reviewing' || ![MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(record.owner)) return;
   withdrawalId.value = record.id;
   withdrawalVisible.value = true;
 }
@@ -168,7 +170,7 @@ function filterOptionLabel(key: FilterKey, value: string): string {
 const draft = reactive<Record<string, string>>({});
 const applied = ref<Record<string, string>>({});
 const page = ref(1);
-function applyFilters() { applied.value = { ...draft }; page.value = 1; }
+function applyFilters() { applied.value = { ...draft }; page.value = 1; completeTaskQuery('main', applied.value, filtered.value.length, activeRelationship.value); }
 function resetFilters() { Object.keys(draft).forEach((key) => delete draft[key]); applied.value = {}; page.value = 1; }
 
 function onFilterSettingsChanged(next: ColumnSettingsItem[]) {
@@ -265,20 +267,25 @@ function matchesRelationship(record: Project, tab: RelationshipTab): boolean {
     // ③ 已驳回：当前用户为负责人，驳回后返工，去【编辑】重新提交；
     // ④ 审批中：当前用户为审批人，去【审批】。
     // 审批中仅负责人（可撤回）、进行中及终态（已完成/已撤回/已作废）不纳入待办。
-    if (status === 'pending' || status === 'submitting' || status === 'rejected' || (status === 'active' && record.executionRework)) return record.owner === user;
-    if (status === 'reviewing') return record.reviewer === user;
+    if (status === 'pending' || status === 'submitting' || status === 'rejected' || (status === 'active' && record.executionRework)) return [MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(record.owner);
+    if (status === 'reviewing') return [MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(record.reviewer || '');
     return false;
   }
   if (tab === 'handled') return !!record.handledBy?.includes(user);
   if (tab === 'created') return record.creator === user;
   // 我参与的：当前用户是负责人 / 执行人 / 审核人或子项执行人 / 审核人（不叠加视角判定，参与即计数）
-  if (tab === 'participated') return record.owner === user
+  if (tab === 'participated') return [MOCK_CURRENT_USER.name, MOCK_CURRENT_USER.accountId].includes(record.owner)
     || record.subTasks.some(task => task.executor === user || task.reviewer === user);
   if (tab === 'cc') return !!record.ccUsers?.includes(user);
   return true;
 }
 const relationshipCounts = computed(() => Object.fromEntries(relationshipTabs.map(tab => [tab, projects.value.filter(record => matchesRelationship(record, tab)).length])));
 watch(activeRelationship, () => { page.value = 1; });
+const noMatch = computed(() => relationshipCounts.value[activeRelationship.value] > 0 && FILTER_KEYS.some(key => applied.value[key]));
+function showAllTasks() {
+  resetFilters();
+  activeRelationship.value = 'all';
+}
 const filtered = computed(() => projects.value.filter((p) => matchesRelationship(p, activeRelationship.value) && FILTER_KEYS.every((k) => {
   const v = applied.value[k];
   if (!v) return true;
@@ -303,6 +310,7 @@ watch(() => sortedRows.value.length, (total) => {
   if (page.value > maxPage) page.value = maxPage;
 });
 const pagedRows = computed(() => sortedRows.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value));
+useListReturn(page, pageSize, () => sortedRows.value.length, { activeRelationship, draft, applied, sortState, filterSettings, columnSettings });
 </script>
 <template>
 <section class="projects-page">
@@ -389,10 +397,17 @@ const pagedRows = computed(() => sortedRows.value.slice((page.value - 1) * pageS
         <template #status="{record}"><AppStatusTag :role="statusRole(recordStatus(record), 'projects')" :label="record.executionRework && recordStatus(record) === 'active' ? t('taskWithdrawal.reworkStatus') : label(recordStatus(record))"/></template>
         <template #approver="{record}">{{ record.reviewer || '- -' }}</template>
         <template #actions="{record}"><a-space><a v-for="a in rowActions(record)" :key="a.key" class="row-action" role="button" tabindex="0" @click="a.onClick" @keyup.enter="a.onClick">{{ a.label }}</a></a-space></template>
-        <template #empty>{{ t('projects.empty') }}</template>
+        <template #empty>
+          <a-empty class="task-empty" role="status">
+            <div class="task-empty-title">{{ noMatch ? t('designSystem.listNoMatch') : t('designSystem.listEmpty') }}</div>
+            <div class="task-empty-hint">{{ noMatch ? t('projectList.refine') : projects.length ? t('projectList.noTasksInTab') : t('projectList.noTasks') }}</div>
+            <a-button v-if="noMatch" class="app-btn-neutral" @click="resetFilters">{{ t('projectList.reset') }}</a-button>
+            <a-button v-else-if="projects.length" class="app-btn-neutral" @click="showAllTasks">{{ t('projectList.showAll') }}</a-button>
+          </a-empty>
+        </template>
       </a-table>
     </div>
-    <AppPagination v-model:current="page" v-model:page-size="pageSize" :total="sortedRows.length" />
+    <AppPagination v-if="sortedRows.length" v-model:current="page" v-model:page-size="pageSize" :total="sortedRows.length" />
   </section>
 
 <ConfirmDialog v-model:visible="withdrawalVisible" :title="t('taskWithdrawal.executionConfirm', { name: withdrawalRecord?.name || '' })" :description="t('taskWithdrawal.executionDescription')" :ok-text="t('taskWithdrawal.executionAction')" @confirm="confirmWithdrawal" />
@@ -423,9 +438,12 @@ a { color: rgb(var(--primary-6)); text-decoration: none; }
    表头与数据一律 400 字重；表头 44px、数据行 52px、12px 内边距；横向溢出只在表格区内滚动。
    表头背景 = Fill-2（--app-table-header，DESIGN.md · Color token），数据行白底（面板表面）。 */
 .list-panel :deep(.arco-table), .list-panel :deep(.arco-table-container) { border: 0; }
-.list-panel :deep(.arco-table-th) { height: 50px; padding: 0 12px; border-bottom: 1px solid var(--app-divider); color: var(--color-text-1); background: var(--app-table-header); font-size: 14px; font-weight: var(--mt-ds-weight-body); line-height: 22px; white-space: nowrap; text-align: left; }
+.list-panel :deep(.arco-table-th) { height: 50px; padding: 0 12px; border-bottom: 1px solid var(--app-divider); color: var(--color-text-1); background: linear-gradient(var(--app-table-header), var(--app-table-header)), var(--mt-ds-surface); font-size: 14px; font-weight: var(--mt-ds-weight-body); line-height: 22px; white-space: nowrap; text-align: left; }
 .list-panel :deep(.arco-table-td) { height: 50px; padding: 8px 12px; border-bottom: 1px solid var(--app-divider); background: var(--mt-ds-surface); font-size: 14px; font-weight: var(--mt-ds-weight-body); line-height: 22px; white-space: nowrap; text-align: left; }
-.list-panel :deep(.arco-table-tr:hover .arco-table-td) { background: var(--color-fill-1); }
+.list-panel :deep(.arco-table-tr:not(.arco-table-tr-empty):hover .arco-table-td) { background: var(--color-fill-1); }
+.list-panel :deep(.arco-table-tr-empty .arco-table-td) { padding: 0; text-align: center; white-space: normal; }
+.task-empty-hint { margin-top: var(--mt-ds-space-1); color: var(--mt-ds-text-secondary); font-size: var(--mt-ds-font-body); line-height: var(--mt-ds-line-body); }
+.task-empty .arco-btn { margin-top: var(--mt-ds-space-3); }
 .row-action { color: rgb(var(--primary-6)); cursor: pointer; font-size: 14px; line-height: 22px; }
 .row-action:hover { color: rgb(var(--primary-5)); }
 

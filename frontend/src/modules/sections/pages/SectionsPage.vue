@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { sectionActions } from '../data/actions';
+import { completeTaskQuery } from '../../../app/practiceTasks';
+import { useListReturn } from '../../../shared/useListReturn';
+import { sectionActions, isCurrentSectionPerson } from '../data/actions';
 import { sectionRegulations } from '../data/regulations';
 import { childDisplayStatus, childLocked, isReturnedForRevision } from '../../projects/data/suspension';
 import { computed, nextTick, reactive, ref, watch } from 'vue';
@@ -120,7 +122,7 @@ const defaultFilterItems = computed<ColumnSettingsItem[]>(() => defaultFilterSet
 const draft = reactive<Partial<Record<FieldKey, string>>>({});
 const applied = ref<Partial<Record<FieldKey, string>>>({});
 
-function applyFilters() { applied.value = { ...draft }; page.value = 1; }
+function applyFilters() { applied.value = { ...draft }; page.value = 1; completeTaskQuery('section', applied.value, resultRows.value.length, activeRelationship.value); }
 function resetFilters() {
   for (const key of FILTER_ORDER) draft[key] = '';
   applied.value = {};
@@ -288,6 +290,7 @@ async function confirmExport() {
     exporting.value = false;
   }
 }
+useListReturn(page, pageSize, () => resultRows.value.length, { activeRelationship, draft, applied, sortField, sortDirection, filterSettings, columnSettings });
 </script>
 
 <template>
@@ -406,7 +409,7 @@ async function confirmExport() {
           </div>
         </template>
         <template #empty>
-          <a-empty :description="hasApplied ? t('sections.noMatch') : t('sections.empty')" />
+          <a-empty :description="hasApplied ? t('designSystem.listNoMatch') : t('designSystem.listEmpty')" />
         </template>
       </a-table>
 

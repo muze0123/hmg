@@ -1,4 +1,4 @@
-import { appendReview, executionTransaction, snapshotReferences, pendingDependencies, requireDependencies, requireWritablePrevious, startExecutionRound, invalidateDependents, registerDependencyProvider, type DependencyRecord } from '../../../shared/executionDependencies';
+import { appendReview, executionTransaction, snapshotReferences, dependencySources, pendingDependencies, requireDependencies, requireWritablePrevious, startExecutionRound, invalidateDependents, registerDependencyProvider, type DependencyRecord } from '../../../shared/executionDependencies';
 import { childLocked, requireTaskAvailable } from '../../projects/data/suspension';
 import { reactive } from 'vue';
 import { projects, MOCK_CURRENT_USER, syncProjectApproval, type Project, type TaskHistoryEvent } from '../../projects/data/projects';
@@ -72,10 +72,14 @@ try {
 } catch { /* Local fixtures remain available when persistence cannot be read. */ }
 export function technicalVehicleReady(task: Pick<TechnicalTask, 'project' | 'ready'> & Partial<TechnicalTask>) {
   if (pendingDependencies(task as TechnicalTask).length) return false;
-  const vehicle=projects.value.find(parent=>parent.id===task.project)?.subTasks.find(child=>child.code==='vehicle');
-  const executed = vehicleRecords.value.find(record=>record.projectId===task.project);
-  return executed ? executed.status==='completed' : vehicle ? vehicle.status==='completed' : task.ready;
+  if(task.templateSnapshot?.refVehicle) return dependencySources(task as TechnicalTask,'refVehicle').length===1;
+  const records=vehicleRecords.value.filter(record=>record.projectId===task.project);
+  // Legacy readiness must inspect the actual execution chain, not the first row or a parent summary.
+  if(records.length) return records.length===1 && records[0]!.status==='completed' && !pendingDependencies(records[0]!).length;
+  const configured=projects.value.find(parent=>parent.id===task.project)?.subTasks.some(child=>child.code==='vehicle');
+  return !configured && task.ready;
 }
+
 function writeTask(task: TechnicalTask) {
   const next=technicalTasks.some(row=>row.id===task.id)?technicalTasks.map(row=>row.id===task.id?task:row):[...technicalTasks,task];
   localStorage.setItem(storageKey,JSON.stringify(next));
@@ -83,8 +87,9 @@ function writeTask(task: TechnicalTask) {
   if(index<0)technicalTasks.push(task);else technicalTasks[index]=task;
 }
 export function syncTechnicalSections() {
+  const issued = new Set(technicalTasks.map(task => task.sectionItemId + ':' + task.sectionEntryId));
   for(const section of items.filter(section=>section.type==='technical' && (section.executionSubmitted || section.demoTaskStatus))) for(const entry of section.entries || []) {
-    if(technicalTasks.some(task=>task.sectionItemId===section.id && task.sectionEntryId===entry.id))continue;
+    if(issued.has(section.id + ':' + entry.id))continue;
     const template=templateRecords.value.find(template=>template.id===entry.template && template.type==='technical' && template.status==='completed');
     const parent=projects.value.find(parent=>parent.id===section.project);
     if(!template?.entries.length || !parent)continue;

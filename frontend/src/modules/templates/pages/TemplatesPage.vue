@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { completeTaskQuery } from '../../../app/practiceTasks';
+import { fillTemplates } from '../../../app/practiceCatalog';
 import FileAttachmentRow from '../../../shared/components/FileAttachmentRow.vue';
 import { approvalBusinessEvents as approvalExampleEvents } from '../../../shared/approvalFlow';
 import type { ApprovalFlow } from '../../../shared/approvalFlow';
@@ -32,7 +34,7 @@ import { makeTemplateExport } from '../data/export';
 import { makeTemplateImportTemplate, parseTemplateImportFile, type TemplateImportResult, type TemplateImportRow, type TemplateImportEntryRow, type TemplateImportSheetLabels } from '../data/import';
 import { tagRecords } from '../../tags/data/tags';
 import {
-  TEMPLATE_STATUS_CODES, TEMPLATE_REGION_CODES, TEMPLATE_COUNTRY_CODES, TEMPLATE_REGION_COUNTRY_MAP, TEMPLATE_VEHICLE_TYPE_CODES,
+  TEMPLATE_STATUS_CODES, CONFIG_ITEM_MAX_LENGTH, TEMPLATE_REGION_CODES, TEMPLATE_COUNTRY_CODES, TEMPLATE_REGION_COUNTRY_MAP, TEMPLATE_VEHICLE_TYPE_CODES,
   TEMPLATE_REGULATIONS, TEMPLATE_REFERENCE_KEYS, REF_KEY_TO_TYPE,
   FIELD_TO_REF_KEY, regulationRegionOf, regulationCountryOf,
   templateRecords as records, commitTemplateRecords, type TemplateRecord,
@@ -52,7 +54,7 @@ const usage = computed(() => route.meta.templateUsage === true);
 /** 使用记录详情：抽屉形态（2026-12-17 用户裁决），替代原 query 驱动的页内子页面。 */
 const usageDetailId = ref('');
 const usageDrawerOpen = ref(false);
-const usageDetail = computed(() => usageRecords.find(row => row.id === usageDetailId.value));
+const usageDetail = computed(() => usageRecords.value.find(row => row.id === usageDetailId.value));
 function openUsageDetail(id: string) { usageDetailId.value = id; usageDrawerOpen.value = true; }
 const taskCenter = useTaskCenterStore();
 const userProfile = useUserProfileStore();
@@ -119,7 +121,12 @@ const defaultUsageFilterItems = computed<ColumnSettingsItem[]>(() => defaultUsag
 
 const usageDraft = reactive<Partial<Record<UsageKey, string>>>({});
 const usageApplied = ref<Partial<Record<UsageKey, string>>>({});
-function applyUsageFilters() { usageApplied.value = { ...usageDraft }; current.value = 1; }
+function applyUsageFilters() {
+  usageApplied.value = { ...usageDraft }; current.value = 1;
+  const {templateId,name,version,taskId,user,type,used} = usageApplied.value;
+  if(used && !templateId && !name && !version && !taskId && !user)
+    completeTaskQuery('section',{type:type || 'vehicle',status:'active',createdAt:used,executedAt:used},usageResultRows.value.length);
+}
 function resetUsageFilters() {
   for (const key of USAGE_KEYS) usageDraft[key] = '';
   usageApplied.value = {};
@@ -190,7 +197,7 @@ const usageColumns = computed<TableColumnData[]>(() => [
 const usageHorizontalWidth = computed(() => visibleUsageColumnKeys.value.reduce((sum, key) => sum + USAGE_WIDTHS[key], USAGE_ACTION_WIDTH));
 
 const usageResultRows = computed<TemplateUsageRecord[]>(() => {
-  const rows = usageRecords.filter(row => USAGE_KEYS.every((key) => {
+  const rows = usageRecords.value.filter(row => USAGE_KEYS.every((key) => {
     const value = usageApplied.value[key]?.trim();
     if (!value) return true;
     if (key === 'type') return row.type === value;
@@ -350,7 +357,7 @@ watch(() => configDraft.region, (region) => {
   if (configDraft.country && !allowed.includes(configDraft.country)) configDraft.country = '';
 });
 
-function applyConfigFilters() { configApplied.value = { ...configDraft }; current.value = 1; }
+function applyConfigFilters() { configApplied.value = { ...configDraft }; current.value = 1; fillTemplates(active.value,configApplied.value,configResultRows.value.length); }
 function resetConfigFilters() {
   for (const key of CONFIG_FILTER_KEYS) configDraft[key] = '';
   configApplied.value = {};
@@ -662,7 +669,7 @@ function buildImportedEntry(row: TemplateImportEntryRow, type: string): ImportEn
   const number = (c.number || '').trim();
   const name = (c.name || '').trim();
   if (!number || !name) return { error: 'required' };
-  if (number.length > 50 || name.length > 20) return { error: 'length' };
+  if (number.length > 50 || name.length > CONFIG_ITEM_MAX_LENGTH) return { error: 'length' };
   const format = importFormatCode(c.format || '');
   if (!format) return { error: 'format' };
   const tag = importTagId(c.tag || '');
@@ -1006,7 +1013,7 @@ function confirmWithdraw() {
   Message.success(t('templates.withdrawnMsg'));
 }
 function confirmApprove() {
-  if (!approveResult.value || !approveOpinion.value.trim() || Array.from(approveOpinion.value).length > 200) { approvalError.value = true; nextTick(() => document.getElementById('template-approval-opinion')?.focus()); return; }
+  if (!approveResult.value || (approveResult.value === 'reject' && !approveOpinion.value.trim()) || Array.from(approveOpinion.value).length > 200) { approvalError.value = true; nextTick(() => document.getElementById('template-approval-opinion')?.focus()); return; }
   const target = approveTarget.value;
   const stored = target && records.value.find(item => item.id === target.id);
   if (!stored || stored.status !== 'reviewing' || !isReviewer(stored)) { Message.error(t('techExecution.changed')); return; }
@@ -1119,6 +1126,11 @@ async function save(submit = false) {
     else next[index] = structuredClone(toRaw(row));
     commitTemplateRecords(next);
   } catch { Message.error(t('techExecution.failed')); return; }
+  if (!previous) {
+    resetConfigFilters();
+    configSortField.value = '';
+    configSortDirection.value = '';
+  }
   selected.value = undefined;
   Message.success(t(submit ? 'templateEditor.submitted' : 'templates.saved'));
 }
@@ -1312,7 +1324,7 @@ onBeforeRouteUpdate(async () => {
             :scroll="{ x: usage ? usageHorizontalWidth : configHorizontalWidth }"
             @sorter-change="handleSort"
           >
-            <template #empty><a-empty :description="t(!usage && configHasApplied ? 'templates.noMatch' : 'templates.empty')" /></template>
+            <template #empty><a-empty :description="(usage ? Object.values(usageApplied).some(Boolean) : configHasApplied) ? t('designSystem.listNoMatch') : t('designSystem.listEmpty')" /></template>
             <template #usageField="{ record, column }">{{ usageCellText(record as TemplateUsageRecord, String(column.dataIndex)) }}</template>
             <template #configField="{ record, column }">
               <AppStatusTag
@@ -1332,6 +1344,7 @@ onBeforeRouteUpdate(async () => {
                     v-for="action in directActions(record as TemplateRecord)"
                     :key="action"
                     type="text"
+                    :status="action === 'delete' ? 'danger' : 'normal'"
                     @click="runAction(action, record as TemplateRecord)"
                   >{{ actionLabel(action) }}</a-button>
                   <a-dropdown
@@ -1392,15 +1405,35 @@ onBeforeRouteUpdate(async () => {
       </section>
     </template>
 
-    <a-modal :visible="!!dependencyTarget" :title="t('dependencyGuard.deleteBlocked')" :footer="false" @cancel="dependencyTarget = undefined">
-    <p>{{ t('dependencyGuard.deleteRule') }}</p>
-    <a-list v-if="dependencyRows.length"><a-list-item v-for="item in dependencyRows" :key="item.id"><a-button type="text" @click="item.template ? (open(item.template, false), dependencyTarget = undefined) : item.path && router.push(item.path)">{{ item.id }} · {{ item.name }}</a-button></a-list-item></a-list>
-    <p v-else>{{ dependencyReason }}</p>
-  </a-modal>
+    <a-modal
+      :visible="!!dependencyTarget"
+      :title="t('dependencyGuard.deleteBlocked')"
+      modal-class="template-delete-blocked-modal"
+      :footer="false"
+      @cancel="dependencyTarget = undefined"
+    >
+      <p>{{ t('dependencyGuard.deleteRule') }}</p>
+      <div
+        v-if="dependencyRows.length"
+        class="delete-dependency-list"
+        role="region"
+        :aria-label="t('dependencyGuard.deleteBlocked')"
+        tabindex="0"
+      >
+        <a-list>
+          <a-list-item v-for="item in dependencyRows" :key="item.id">
+            <a-button type="text" @click="item.template ? (open(item.template, false), dependencyTarget = undefined) : item.path && router.push(item.path)">
+              {{ item.id }} · {{ item.name }}
+            </a-button>
+          </a-list-item>
+        </a-list>
+      </div>
+      <p v-else>{{ dependencyReason }}</p>
+    </a-modal>
     <a-modal :visible="!!approveTarget" :width="560" :title="t(approveResult === 'pass' ? 'sections.pass' : 'sections.reject')" :mask-closable="false" @cancel="closeApprove">
-      <a-form :model="{ approveOpinion }" layout="vertical"><a-form-item required :validate-status="approvalError ? 'error' : undefined" :help="approvalError ? t('sections.required') : undefined">
+      <a-form :model="{ approveOpinion }" layout="vertical"><a-form-item :required="approveResult === 'reject'" :validate-status="approvalError ? 'error' : undefined" :help="approvalError ? t('sections.required') : undefined">
         <template #label><AppFieldLabel as="label" for="template-approval-opinion" :text="t(approveResult === 'pass' ? 'sections.note' : 'sections.rejectReason')" /></template>
-        <a-textarea v-model="approveOpinion" :textarea-attrs="{id:'template-approval-opinion','aria-required':true,'aria-invalid':approvalError}" :max-length="200" show-word-limit :auto-size="{minRows:4,maxRows:8}" @input="approvalError = false" />
+        <a-textarea v-model="approveOpinion" :textarea-attrs="{id:'template-approval-opinion','aria-required': approveResult === 'reject', 'aria-invalid': approvalError}" :max-length="200" show-word-limit :auto-size="{minRows:4,maxRows:8}" @input="approvalError = false" />
       </a-form-item></a-form>
       <template #footer><a-space><a-button class="app-btn-neutral" @click="closeApprove">{{ t('sections.cancel') }}</a-button><a-button type="primary" @click="confirmApprove">{{ t('designSystem.confirm') }}</a-button></a-space></template>
     </a-modal>
@@ -1484,6 +1517,31 @@ onBeforeRouteUpdate(async () => {
 </template>
 
 <style scoped>
+:global(.template-delete-blocked-modal) {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - var(--mt-ds-space-5) * 2);
+}
+:global(.template-delete-blocked-modal .arco-modal-body) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+.delete-dependency-list {
+  min-height: 0;
+  max-height: min(320px, 50dvh);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+.delete-dependency-list :deep(.arco-btn) {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
 .templates-page :deep(.arco-table-th.arco-table-col-fixed-left) { background:var(--app-table-header); z-index:3; }
 .templates-page :deep(.arco-table-td.arco-table-col-fixed-left) { background:var(--app-surface); z-index:2; }
 .templates-page :deep(.arco-table-tr:hover .arco-table-td.arco-table-col-fixed-left) { background:var(--color-fill-1); }
@@ -1524,7 +1582,7 @@ onBeforeRouteUpdate(async () => {
 .usage-link { padding: 0; border: 0; background: transparent; cursor: pointer; color: var(--app-color-primary); font: inherit; font-weight: var(--mt-ds-weight-body); }
 .usage-link, .usage-link:hover, .usage-link:focus-visible { text-decoration: none; }
 .usage-link:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
-.row-actions :deep(.arco-btn) { padding: 0; color: var(--app-color-primary); font-weight: var(--mt-ds-weight-body); }
+.row-actions :deep(.arco-btn) { padding: 0; font-weight: var(--mt-ds-weight-body); }
 /* 行操作溢出：24px IconMore 迷你按钮，hover 触发，弹层挂 body 走 global.css 的 .row-more-dropdown */
 .row-more {
   display: inline-grid; width: 24px; height: 24px; padding: 0; place-items: center;

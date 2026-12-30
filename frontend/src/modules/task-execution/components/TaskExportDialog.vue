@@ -11,7 +11,7 @@ import { useTaskCenterStore } from '../../task-center/stores/taskCenter';
 
 type ExecutionExportModule = 'vehicle' | 'technical' | 'testing' | 'reports' | 'certificates';
 
-interface Choice { id: string; name: string; fileName: string | null }
+interface Choice { id: string; name: string; fileName: string | null; revision?: string }
 export interface TaskExportSource {
   id: string;
   module: ExecutionExportModule;
@@ -19,8 +19,14 @@ export interface TaskExportSource {
   generate: (templateId: string, format: 'docx' | 'pdf') => Promise<Blob>;
 }
 
-const props = defineProps<{ source: TaskExportSource; inline?: boolean }>();
+const props = defineProps<{ source: TaskExportSource; inline?: boolean; review?: {
+  disabled: string;
+  invalidEmail: boolean;
+  recipient: string;
+  send: (file: Blob, name: string, template: string, recipient: string) => Promise<void>;
+} }>();
 const { t } = useI18n();
+const title = computed(() => props.review ? t('technicalReview.title') : t('templateExport.exportAction'));
 const router = useRouter();
 const taskCenter = useTaskCenterStore();
 const userProfile = useUserProfileStore();
@@ -55,7 +61,14 @@ async function load() {
   }
 }
 
+const recipient = ref('');
 function open() {
+  if (props.review?.disabled) return;
+  if (props.review?.invalidEmail) {
+    Message.warning(t('technicalReview.invalid'));
+    return;
+  }
+  recipient.value = props.review?.recipient ?? '';
   records.value = [];
   selectedId.value = '';
   fileStem.value = '';
@@ -82,7 +95,7 @@ watch(selectedId, () => {
 });
 
 async function generate() {
-  if (!selected.value || loading.value || exporting.value) return;
+  if (!selected.value || loading.value || exporting.value || props.review?.disabled || props.review?.invalidEmail) return;
   checkedFileName.value = true;
   if (fileNameError.value) {
     await nextTick();
@@ -97,7 +110,16 @@ async function generate() {
   exporting.value = true;
   exportError.value = false;
   try {
-    const file = await source.generate(selected.value.id, format.value);
+    const template = selected.value.id;
+    const file = await source.generate(template, format.value);
+    if (current !== generation) return;
+    if (props.review) {
+      await props.review.send(file, fileName, template, recipient.value);
+      if (current !== generation) return;
+      visible.value = false;
+      Message.success(t('technicalReview.sent', { email: recipient.value }));
+      return;
+    }
     if (current !== generation) return;
     const time = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' });
     taskCenter.addDownloadTask({
@@ -132,13 +154,18 @@ onBeforeUnmount(() => { generation += 1; });
 </script>
 
 <template>
-  <a-button :type="inline ? 'text' : 'secondary'" :class="inline ? 'row-export' : 'app-btn-neutral'" @click="open">{{ t('templateExport.exportAction') }}</a-button>
+  <a-tooltip v-if="review?.disabled" :content="review.disabled">
+    <span class="review-disabled" tabindex="0" :aria-label="review.disabled">
+      <a-button disabled :type="inline ? 'text' : 'secondary'" :class="inline ? 'row-export' : 'app-btn-neutral'">{{ t('technicalReview.action') }}</a-button>
+    </span>
+  </a-tooltip>
+  <a-button v-else :type="inline ? 'text' : 'secondary'" :class="inline ? 'row-export' : 'app-btn-neutral'" @click="open">{{ review ? t('technicalReview.action') : t('templateExport.exportAction') }}</a-button>
   <a-modal
     v-model:visible="visible"
     role="dialog"
     aria-modal="true"
-    :aria-label="t('templateExport.exportAction')"
-    :title="t('templateExport.exportAction')"
+    :aria-label="title"
+    :title="title"
     width="min(560px, calc(100vw - 32px))"
     :mask-closable="false"
     :closable="!exporting"
@@ -146,6 +173,7 @@ onBeforeUnmount(() => { generation += 1; });
     @close="handleClose"
   >
     <a-spin :loading="loading" class="export-dialog-content">
+      <p v-if="review" class="review-target">{{ t('technicalReview.recipient', { email: recipient }) }}</p>
       <a-alert v-if="failure" type="error">
         {{ t('connected.loadFailed') }}
         <template #action><a-button type="text" @click="load">{{ t('connected.retry') }}</a-button></template>
@@ -155,7 +183,7 @@ onBeforeUnmount(() => { generation += 1; });
         <a-form-item required>
           <template #label><AppFieldLabel :text="t('templateExport.title')" /></template>
           <a-select v-model="selectedId" :aria-label="t('templateExport.title')" :disabled="loading || exporting" :placeholder="t('templateExport.selectExport')">
-            <a-option v-for="record in records" :key="record.id" :value="record.id">{{ record.name }} · {{ record.fileName }}</a-option>
+            <a-option v-for="record in records" :key="record.id" :value="record.id">{{ record.name }} · {{ review && record.revision ? record.revision : record.fileName }}</a-option>
           </a-select>
         </a-form-item>
         <a-form-item required>
@@ -176,7 +204,7 @@ onBeforeUnmount(() => { generation += 1; });
             @press-enter="generate"
           />
         </a-form-item>
-        <a-alert v-if="exportError" type="error">{{ t('templateExport.exportFailed') }}</a-alert>
+        <a-alert v-if="exportError" type="error">{{ review ? t('technicalReview.failed') : t('templateExport.exportFailed') }}</a-alert>
       </a-form>
     </a-spin>
     <template #footer>
@@ -186,8 +214,8 @@ onBeforeUnmount(() => { generation += 1; });
         </a-button>
         <div class="export-dialog-actions">
           <a-button class="app-btn-neutral" :disabled="exporting" @click="visible = false">{{ t('templates.cancel') }}</a-button>
-          <a-button type="primary" html-type="button" :loading="exporting" :disabled="!selected || loading || failure" @click="generate">
-            {{ t('templateExport.exportAction') }}
+          <a-button type="primary" html-type="button" :loading="exporting" :disabled="!selected || loading || failure || !!review?.disabled || !!review?.invalidEmail" @click="generate">
+            {{ review ? t('technicalReview.confirm') : t('templateExport.exportAction') }}
           </a-button>
         </div>
       </div>
@@ -196,6 +224,9 @@ onBeforeUnmount(() => { generation += 1; });
 </template>
 
 <style scoped>
+.review-target { margin: 0 0 var(--mt-ds-space-3); overflow-wrap: anywhere; }
+.review-disabled { display: inline-flex; cursor: not-allowed; }
+.review-disabled button { pointer-events: none; }
 .row-export { padding: 0; font-weight: var(--mt-ds-weight-body); }
 .export-dialog-content { display: block; width: 100%; min-width: 0; }
 .export-dialog-footer, .export-dialog-actions {

@@ -37,7 +37,7 @@ export function scenarioTypes(type: 'technical' | 'test' | 'report' | 'certifica
   const types: Item['type'][] = ['vehicle', 'technical', 'test', 'report', 'certificate'];
   return types.slice(0, types.indexOf(type) + 1);
 }
-type SectionSeed = Pick<Item, 'id' | 'project' | 'type' | 'status' | 'law' | 'start' | 'end' | 'actual' | 'executor' | 'reviewer' | 'entries' | 'executionSubmitted' | 'returnedFromReview' | 'demoTaskStatus'> & { /** 演示：子项（执行记录）审批中，分项进行中。 */ childReviewPending?: boolean };
+type SectionSeed = Pick<Item, 'id' | 'project' | 'type' | 'status' | 'law' | 'start' | 'end' | 'actual' | 'executor' | 'reviewer' | 'entries' | 'executionSubmitted' | 'returnedFromReview' | 'demoTaskStatus' | 'externalReviewConfigured' | 'externalReview' | 'externalReviewEmail'> & { /** 演示：子项（执行记录）审批中，分项进行中。 */ childReviewPending?: boolean };
 const definitions: { project: string; type: Item['type']; status: Item['status']; law: string; returnedFromReview?: boolean; /** 演示：子项（执行记录）审批中，分项状态进行中（三级状态机聚合正确性的演练数据）。 */ childReviewPending?: boolean; /** 演示：审批中分项/执行记录的身份组合，覆盖 详情撤回 / 详情审批 / 三键。 */ reviewIdentity?: ReviewIdentity; /** 演示：生成指定初始状态的技术资料 / 测试记录执行记录（待处理 / 待提交草稿 / 进行中 / 已驳回 / 已撤回），用于覆盖列表状态与【执行】【编辑】入口。 */ demoTaskStatus?: 'pending' | 'submitting' | 'active' | 'rejected' | 'withdrawn' }[] = [
   // 2026-12-17 用户裁决（三级状态机 + 审批演练数据）：
   // 分项状态只由子项（执行记录）是否全部审批通过决定——未全通过恒为「进行中」，全通过才升「审批中」。
@@ -151,6 +151,11 @@ function seedSection(definition: (typeof definitions)[number], id: string): Sect
   // 未指定时沿用历史默认（子项在审/分项审批中审批人为当前用户）。
   const identity = reviewPeople(definition.reviewIdentity);
   return { ...definition, id, entries, law: entries.map(entry => entry.law).join('、'),
+    ...(definition.project === 'PROJ-0005' && definition.type === 'technical' && {
+      externalReviewConfigured: true,
+      externalReview: true,
+      externalReviewEmail: 'review@example.com',
+    }),
     start: '2026-11-06', end: '2026-11-30', actual: definition.status === 'completed' ? '2026-11-10' : '',
     executor: identity?.executor ?? (id === 'ITEM-14' ? 'section-executor' : demo ? 'demo-wang' : childReviewPendingOwner(definition, id)),
     reviewer: identity?.reviewer ?? (id === 'ITEM-14' ? 'demo-wang' : demo ? 'section-reviewer' : demoReviewer(definition)),

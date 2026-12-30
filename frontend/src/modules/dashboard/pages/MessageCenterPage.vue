@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { fillNotifications } from '../../../app/practiceCatalog';
 import { messageTypeLabel, messageTitleLabel, messageDetailLabel, messageBulletinLabel } from "../../messages/labels";
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -31,6 +32,10 @@ function announcementContent(x: PlatformMessage) {
   return x.contentKey ? messageBulletinLabel(t, x.contentKey) : '';
 }
 const filtered = computed(() => store.records.filter(x => x.announcement === (tab.value === 'announcements') && (!onlyUnread.value || x.read === false) && (type.value === 'all' || x.type === type.value) && (!dates.value?.length || (x.time.slice(0, 10) >= dates.value[0]! && x.time.slice(0, 10) <= dates.value[1]!)) && searchText(x).toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())));
+watch([type,dates,onlyUnread], () => {
+  if(tab.value==='notifications' && !search.value.trim() && (dates.value?.length || type.value!=='all' || onlyUnread.value))
+    fillNotifications(type.value,dates.value,onlyUnread.value,filtered.value.length);
+});
 const unreadFiltered = computed(() => filtered.value.filter(x => !x.read));
 const visible = computed(() => filtered.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value));
 function count(announcement: boolean) { return store.records.filter(x => x.announcement === announcement && !x.read).length; }
@@ -51,7 +56,7 @@ watch(() => filtered.value.length, n => page.value = Math.min(page.value, Math.m
       <a-select v-model="type" :aria-label="t('mc.type')"><a-option value="all">{{ t('mc.all') }}</a-option><a-option v-for="code in types" :key="code" :value="code">{{ messageTypeLabel(t, code) }}</a-option></a-select>
       <a-range-picker v-model="dates" :aria-label="t('mc.dateRange')" />
     </div><div v-if="tab === 'notifications'" class="message-actions"><a-checkbox v-model="onlyUnread">{{ t('mc.onlyUnread') }}</a-checkbox><a-button :disabled="!unreadFiltered.length" @click="unreadFiltered.forEach(x => x.read = true)">{{ t('mc.markAll', { count: unreadFiltered.length }) }}</a-button></div></div>
-    <div class="message-list"><button v-for="item in visible" :key="item.id" class="message-row" :class="{ 'is-read': item.read }" aria-haspopup="dialog" @click="read(item.id)"><span class="read-dot" :class="{ hidden: item.read }" /><span class="message-body"><template v-if="item.announcement"><span class="announcement-head">{{ item.platform }}<span class="ann-sep">·</span><em v-if="item.kind === 'release'" class="ann-version">{{ item.version }}</em><span v-else>{{ t('mc.notice') }}</span></span><span v-if="item.kind === 'release'" class="release-section">{{ t('mc.releaseSection') }}</span></template><span v-else>{{ messageTitleLabel(t, item.type) }}</span><span class="message-description">{{ item.announcement ? announcementContent(item) : messageDetailLabel(t, item.type) }}</span></span><time>{{ formatTime(item.time) }}</time></button><a-empty v-if="!visible.length" :description="t('mc.empty')" /></div>
+    <div class="message-list"><button v-for="item in visible" :key="item.id" class="message-row" :class="{ 'is-read': item.read }" aria-haspopup="dialog" @click="read(item.id)"><span class="read-dot" :class="{ hidden: item.read }" /><span class="message-body"><template v-if="item.announcement"><span class="announcement-head">{{ item.platform }}<span class="ann-sep">·</span><em v-if="item.kind === 'release'" class="ann-version">{{ item.version }}</em><span v-else>{{ t('mc.notice') }}</span></span><span v-if="item.kind === 'release'" class="release-section">{{ t('mc.releaseSection') }}</span></template><span v-else>{{ messageTitleLabel(t, item.type) }}</span><span class="message-description">{{ item.announcement ? announcementContent(item) : messageDetailLabel(t, item.type) }}</span></span><time>{{ formatTime(item.time) }}</time></button><a-empty v-if="!visible.length" :description="search.trim() || onlyUnread || type !== 'all' || dates?.length ? t('designSystem.listNoMatch') : t('designSystem.noMessages')" /></div>
     <AppPagination v-model:current="page" v-model:page-size="pageSize" :total="filtered.length" />
     <a-modal v-model:visible="detailOpen" :title="t('mc.detail')" :width="640" :footer="false">
       <article v-if="selected" class="message-detail"><p class="detail-title"><template v-if="selected.announcement">{{ selected.platform }} · {{ selected.kind === 'release' ? selected.version : t('mc.notice') }}</template><template v-else>{{ messageTitleLabel(t, selected.type) }}</template></p><time>{{ formatTime(selected.time) }}</time><p v-if="selected.announcement && selected.kind === 'release'" class="release-section">{{ t('mc.releaseSection') }}</p><p class="detail-content">{{ selected.announcement ? announcementContent(selected) : messageDetailLabel(t, selected.type) }}</p></article>

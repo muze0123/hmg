@@ -25,7 +25,7 @@ public record TemplateSchema(
   referenceVersions = referenceVersions == null ? Map.of() : Map.copyOf(referenceVersions);
  }
  public enum Format { TEXT, NUMBER, ORDERED, RICH, TABLE }
- public record Field(@NotBlank @Size(max=100) String id, @NotBlank @Size(max=200) String label,
+ public record Field(@NotBlank @Size(max=100) String id, @NotBlank @Size(max=2000) String label,
   @NotNull Format format, boolean required, BigDecimal minimum, BigDecimal maximum,
   @Min(1) @Max(100000) Integer maxLength, @Size(max=50) List<@Valid Column> columns) {}
  public record Column(@NotBlank String id, @NotBlank String label, @NotNull Format format, boolean required) {}

@@ -39,3 +39,36 @@ test('withdrawn parents make all descendants read-only', () => {
   assert.equal(effectiveChildStatus('paused', false), 'submitting');
   assert.equal(isWithdrawnLocked('active', false), false);
 });
+
+
+import { vehicleSectionState } from '../src/shared/vehicleSectionState.ts';
+const sectionBase = {id:'S-vehicle',status:'active',reviewedAt:'',actual:''};
+const childApproved = {action:'approve',time:'2026-11-25 10:00:00',sourceId:'V-1',taskCodes:['vehicle']};
+test('vehicle execution approval waits for independent section approval',()=>{
+  for(const status of ['pending','submitting','active','reviewing','rejected','withdrawn'])assert.equal(vehicleSectionState({id:'V-1',status},sectionBase,[]).status,'active');
+  assert.deepEqual(vehicleSectionState({id:'V-1',status:'completed'},sectionBase,[childApproved]),{status:'reviewing',reviewedAt:'',actual:''});
+});
+test('repairs a copied vehicle completion without losing an actual section decision',()=>{
+  const wrong={...sectionBase,status:'completed',reviewedAt:childApproved.time,actual:'2026-11-25'};
+  assert.equal(vehicleSectionState({id:'V-1',status:'completed'},wrong,[childApproved]).status,'reviewing');
+  const own={...childApproved,sourceId:'S-vehicle',time:'2026-11-25 11:00:00'};
+  assert.equal(vehicleSectionState({id:'V-1',status:'completed'},wrong,[childApproved,own]).status,'completed');
+  assert.equal(vehicleSectionState({id:'V-1',status:'completed'},wrong,[childApproved,{...own,sourceId:undefined}]).status,'completed');
+  assert.equal(vehicleSectionState({id:'V-1',status:'completed'},wrong,[{...own,time:'2026-11-24 11:00:00'},childApproved]).status,'reviewing');
+  const rejected={...wrong,status:'rejected',actual:''};
+  assert.equal(vehicleSectionState({id:'V-1',status:'completed'},rejected,[childApproved,{...own,action:'reject'}]).status,'rejected');
+  assert.equal(vehicleSectionState({id:'V-1',status:'completed'},wrong,[]).status,'reviewing');
+});
+
+test('PROJ-9306 legacy approvals without sourceId cannot complete the owning section',()=>{
+  const time='2026-12-29 09:00:00';
+  const child={id:'PROJ-9306-vehicle',status:'completed',reviewedAt:time};
+  const section={id:'PROJ-9306-vehicle-section',status:'completed',reviewedAt:time,actual:'2026-12-29'};
+  const copied={id:'legacy-approval-event',action:'approve',time,taskCodes:['vehicle']};
+  assert.deepEqual(vehicleSectionState(child,section,[copied]),{status:'reviewing',reviewedAt:'',actual:''});
+  assert.equal(vehicleSectionState({...child,reviewedAt:undefined,reviews:[{result:'completed',time}]},section,[copied]).status,'reviewing');
+  assert.equal(vehicleSectionState(child,section,[copied,{...copied,id:'independent-section',sourceId:section.id}]).status,'completed');
+  assert.equal(vehicleSectionState(child,section,[copied,{...copied,id:'independent-legacy-section',time:'2026-12-29 10:00:00'}]).status,'completed');
+  const authored={...copied,id:'PROJ-9306-vehicle-approve'};
+  assert.equal(vehicleSectionState(child,section,[authored]).status,'completed');
+});

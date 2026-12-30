@@ -1,3 +1,4 @@
+import { vehicleSectionState } from '../../../shared/vehicleSectionState';
 import { isPendingVehicleExample } from '../../task-execution/data/pendingExamples';
 import { appendReview, executionTransaction, snapshotReferences, pendingDependencies, requireDependencies, requireWritablePrevious, startExecutionRound, invalidateDependents, registerDependencyProvider, type DependencyRecord } from '../../../shared/executionDependencies';
 import { childLocked, requireTaskAvailable } from '../../projects/data/suspension';
@@ -36,16 +37,15 @@ export function createVehicleTask(project: Project, child: SubTask, template: Te
   return record;
 }
 
-function syncVehicleSection(next: Vehicle) {
-  const parent = projects.value.find(project => project.id === next.projectId);
-  if (parent && !items.some(section => section.project === parent.id && section.type === 'vehicle')) {
+function syncVehicleSection(next: Vehicle, existing?: typeof items[number], parent = projects.value.find(project => project.id === next.projectId)) {
+  if (parent && !existing && !items.some(section => section.project === parent.id && section.type === 'vehicle')) {
     items.push({ id: `${parent.id}-vehicle-section`, project: parent.id, type: 'vehicle', name: parent.name,
       law: '', priority: parent.priority, status: 'pending', creator: parent.creator, handledBy: [], ccUsers: [],
       entries: [], executionSubmitted: false, executor: parent.subTasks.find(task => task.code === 'vehicle')?.executor || '',
       reviewer: next.reviewer, createdAt: next.createdAt || parent.createdAt, start: next.start, end: next.end,
       executedAt: '', reviewedAt: '', actual: '' });
   }
-  for (const section of items.filter(section => section.project === next.projectId && section.type === 'vehicle')) {
+  for (const section of existing ? [existing] : items.filter(section => section.project === next.projectId && section.type === 'vehicle')) {
     if (next.sectionExecutionSubmitted === false) {
       section.status = next.sectionDraft ? 'submitting' : 'pending';
       section.executionSubmitted = false;
@@ -56,12 +56,14 @@ function syncVehicleSection(next: Vehicle) {
       section.executionSubmitted = true;
       section.tagOwners = Object.fromEntries((next.assignments || []).map(group => [group.tag, group.owner]));
     }
-    // Filling drafts do not put the owning section into a draft state.
-    section.status = next.status === 'submitting' ? 'active' : next.status;
+    const history = [...new Map([...(next.sourceProject?.history || []), ...(parent?.history || [])].map(event=>[event.id,event])).values()];
+    const state = vehicleSectionState(next, section, history);
+    Object.assign(section, state);
     section.returnedFromReview = next.status === 'active' && next.returnedFromReview === true;
-    section.executedAt = next.sectionExecutedAt || next.executedAt || '';
-    section.reviewedAt = next.reviewedAt || '';
-    section.actual = next.actual;
+    section.executedAt = next.sectionExecutedAt || section.executedAt || '';
+    const configured = parent?.subTasks.find(task=>task.code==='vehicle');
+    if (configured) { configured.status = section.status; configured.returnedFromReview = section.returnedFromReview; }
+    if (parent) syncProjectApproval(parent);
   }
 }
 
@@ -76,10 +78,11 @@ for (const record of vehicleRecords.value) {
 }
 
 export function syncConfiguredVehicles() {
+  const assigned = new Set(vehicleRecords.value.map(record => record.projectId));
   for (const project of projects.value) {
     if (['pending', 'submitting'].includes(project.status)) continue;
     const child = project.subTasks.find(task => task.code === 'vehicle');
-    if (!child || vehicleRecords.value.some(record => record.projectId === project.id)) continue;
+    if (!child || assigned.has(project.id)) continue;
     // 停用模版不阻断既有任务（记录已存在时跳过）；仅新增绑定时排除停用模版。
     const template = templateRecords.value.find(record => record.id === child.template && record.type === 'vehicle' && record.status === 'completed' && !record.disabled);
     if (!vehicleTemplateValid(template)) continue;
@@ -150,13 +153,14 @@ function commitVehicleTaskInternal(next: Vehicle, action: TaskHistoryEvent['acti
   if (parent) {
     const updated = clone(parent);
     const child = updated.subTasks.find(task => task.code === 'vehicle');
-    if (child) { child.status = next.status; child.returnedFromReview = next.status === 'active' && next.returnedFromReview === true; }
     const now = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
     updated.updater = MOCK_CURRENT_USER.name;
     updated.updatedAt = now;
     updated.history ??= [];
     updated.history.push({ id: crypto.randomUUID(), round: next.approvalRound || 1, action, actor: MOCK_CURRENT_USER.name, time: now,
       taskCodes: ['vehicle'], taskName: updated.name, sourceId: next.id, comment: opinion || undefined });
+    const section = items.find(section=>section.project===next.projectId && section.type==='vehicle');
+    if (child) { child.status = vehicleSectionState(next, section, updated.history).status; child.returnedFromReview = next.status==='active' && next.returnedFromReview===true; }
     if (updated.subTasks.length && updated.subTasks.every(task => task.status === 'completed')) {
       updated.sectionApprovalReady = true;
       updated.status = 'reviewing';
@@ -175,3 +179,10 @@ function commitVehicleTaskInternal(next: Vehicle, action: TaskHistoryEvent['acti
 
 
 export function resetSectionVehicle(projectId: string) { return executionTransaction(() => resetSectionVehicleInternal(projectId)); }
+
+/** Repair only projections: preserve the child's values/reviews and independent section decisions. */
+export function repairVehicleSectionStates() {
+  const sections = new Map(items.filter(row=>row.type==='vehicle').map(row=>[row.project,row]));
+  const parents = new Map(projects.value.map(row=>[row.id,row]));
+  for (const record of vehicleRecords.value) syncVehicleSection(record, sections.get(record.projectId || ''), parents.get(record.projectId || ''));
+}

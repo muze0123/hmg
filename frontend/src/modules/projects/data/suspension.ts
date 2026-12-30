@@ -1,9 +1,11 @@
+import { computed } from 'vue';
 import { projects } from './projects';
 import { effectiveChildStatus, isWithdrawnLocked } from '../../../shared/taskSuspension';
 
 /** OpenData 整单撤回覆盖下级显示；HMG 执行返工仅冻结办理，不覆盖原状态。 */
+const byId = computed(() => new Map(projects.value.map(task => [task.id, task])));
 export function mainTaskWithdrawn(projectId: string): boolean {
-  const task = projects.value.find(task => task.id === projectId);
+  const task = byId.value.get(projectId);
   return !!task && (task.status === 'withdrawn' || (!!task.descendantsPaused && !task.executionRework));
 }
 
@@ -11,7 +13,7 @@ export function mainTaskWithdrawn(projectId: string): boolean {
  *  上级驳回后下级无法继续审批/执行流转，展示层统一显示主任务终局状态，与业务直觉一致
  *  （2026-12-18 用户纠偏：主任务已驳回时，分项/子任务不应仍显示进行中）。 */
 export function mainTaskClosed(projectId: string): string | null {
-  const task = projects.value.find(task => task.id === projectId);
+  const task = byId.value.get(projectId);
   if (!task) return null;
   if (task.status === 'withdrawn' || (task.descendantsPaused && !task.executionRework)) return 'withdrawn';
   if (task.status === 'rejected' || task.status === 'voided') return task.status;
@@ -22,10 +24,10 @@ export function mainTaskClosed(projectId: string): string | null {
  *  上级驳回关闭下级流转（2026-12-21 用户裁决）：主任务已驳回时下级不可执行/编辑/审批/撤回，
  *  待负责人在主任务层【编辑】重提后恢复（重提后下级统一进入新一轮审批，见 PRD 3.3.6）。 */
 export function childLocked(projectId: string, status: string): boolean {
-  const parent = projects.value.find(task => task.id === projectId);
+  const parent = byId.value.get(projectId);
   if (parent?.executionRework) return true;
   if (isWithdrawnLocked(status, mainTaskWithdrawn(projectId))) return true;
-  return mainTaskClosed(projectId) === 'rejected';
+  return ['rejected', 'voided'].includes(mainTaskClosed(projectId) || '');
 }
 
 /** 下级展示状态：父任务撤回显示已撤回、父任务驳回/作废显示对应终局；否则显示原业务状态。 */

@@ -141,7 +141,7 @@ async function renderLocal(template: File, task: Vehicle) {
   return zip.generateAsync({ type: 'blob', mimeType: DOCX });
 }
 
-export function localWordExportSource(task: Vehicle, module: TaskExportSource['module'], regulation?: string): TaskExportSource {
+export function localWordExportSource(task: Vehicle, module: TaskExportSource['module'], regulation?: string, purpose: 'download' | 'externalReview' = 'download'): TaskExportSource {
   const kindByModule = {
     vehicle: 'VEHICLE', technical: 'TECHNICAL', testing: 'TESTING', reports: 'REPORT', certificates: 'CERTIFICATE',
   } as const;
@@ -161,7 +161,7 @@ export function localWordExportSource(task: Vehicle, module: TaskExportSource['m
       await loadExportTemplates();
       const selected = choices().find(template => template.id === id);
       const file = selected && await exportTemplateFile(selected);
-      if (task.status !== 'completed' || !file) throw new Error('The task or template is no longer available');
+      if (!file || (purpose === 'externalReview' ? module !== 'technical' || !regulation : task.status !== 'completed')) throw new Error('The task or template is no longer available');
       const word = await renderLocal(file, task);
       if (format === 'docx') return word;
       const { convertLocalWordToPdf } = await import('./localWordPdf');

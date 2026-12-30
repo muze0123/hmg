@@ -75,7 +75,7 @@ function openApproval(result: 'completed' | 'rejected') {
 function closeApproval() { approval.value = undefined; opinion.value = ''; opinionError.value = false; }
 async function confirmApproval() {
   if (!approval.value || !reviewing.value || busy.value || !item.value) return;
-  if (!opinion.value.trim() || Array.from(opinion.value).length > 200) { opinionError.value = true; nextTick(() => document.getElementById('section-approval-opinion')?.focus()); return; }
+  if ((approval.value === 'rejected' && !opinion.value.trim()) || Array.from(opinion.value).length > 200) { opinionError.value = true; nextTick(() => document.getElementById('section-approval-opinion')?.focus()); return; }
   if (approval.value==='rejected' && item.value.type!=='vehicle' && !selectedLaws.value.length) { Message.warning(t('mergedExecution.selectRequired')); return; }
   busy.value = true;
   try {
@@ -114,21 +114,21 @@ async function confirmApproval() {
       <RejectionNotice :status="childDisplayStatus(item.project, item.status) === 'rejected' ? item.status : undefined" :reason="rejectionReason" />
       <TaskDetailSection :record="parent" block="task" />
       <TaskDetailSection :record="parent" block="vehicles" />
-      <TaskDetailSection :record="parent" block="sections" :section-code="item.type" />
+      <TaskDetailSection :record="parent" block="sections" :section-code="item.type" :section-item="item" />
       <SubtaskInformation :project="parent" :section="item" />
       <TaskDetailSection :record="parent" block="timeline" />
     </template>
     <section v-else class="detail-block"><a-empty :description="t('sections.missing')" /></section>
     <!-- 各分项的执行与编辑均打开分项配置抽屉；车型配置在此分配标签负责人。 -->
     <SectionExecutionDrawer v-if="executionOpen && item" v-model:visible="executionOpen" :item="item" />
-    <!-- 审批意见弹窗：通过填审批意见，驳回填驳回理由，必填 ≤200 字。 -->
+    <!-- 审批意见弹窗：通过时审批意见选填，驳回理由必填，均限 200 字。 -->
     <a-modal :visible="!!approval" :width="560" :title="approvalTitle" :mask-closable="false" :esc-to-close="!busy" :closable="!busy" @cancel="closeApproval">
       <a-form :model="{ opinion }" layout="vertical">
-        <a-form-item required :validate-status="opinionError ? 'error' : undefined" :help="opinionError ? t('sections.required') : undefined">
+        <a-form-item :required="approval === 'rejected'" :validate-status="opinionError ? 'error' : undefined" :help="opinionError ? t('sections.required') : undefined">
           <template #label><AppFieldLabel as="label" for="section-approval-opinion" :text="approvalLabel" /></template>
-          <a-textarea v-model="opinion" :textarea-attrs="{ id: 'section-approval-opinion', 'aria-label': approvalLabel, 'aria-required': true, 'aria-invalid': opinionError }" :max-length="200" show-word-limit :disabled="busy" :auto-size="{ minRows: 4, maxRows: 8 }" @input="opinionError = false" />
+          <a-textarea v-model="opinion" :textarea-attrs="{ id: 'section-approval-opinion', 'aria-label': approvalLabel, 'aria-required': approval === 'rejected', 'aria-invalid': opinionError }" :max-length="200" show-word-limit :disabled="busy" :auto-size="{ minRows: 4, maxRows: 8 }" @input="opinionError = false" />
         </a-form-item>
-        <a-form-item v-if="approval==='rejected' && item?.type!=='vehicle'" :label="t('mergedExecution.selectLaws')" required><a-select v-model="selectedLaws" multiple><a-option v-for="row in legalRows" :key="row.id" :value="row.id">{{ row.regulation }}</a-option></a-select></a-form-item>
+        <a-form-item v-if="approval==='rejected' && item?.type!=='vehicle'" :label="t('mergedExecution.selectLaws')" required><a-select v-model="selectedLaws" multiple :placeholder="t('taskExecution.select')"><a-option v-for="row in legalRows" :key="row.id" :value="row.id">{{ row.regulation }}</a-option></a-select></a-form-item>
         <template v-if="approval==='rejected' && item && item.type!=='vehicle' && selectedLaws.length"><a-checkbox v-model="expandReturn">{{ t('mergedExecution.expandLaws') }}</a-checkbox><a-alert type="warning">{{ t('mergedExecution.impact',{laws:returnImpact(item.id,selectedLaws).map(id=>legalRows.find(row=>row.id===id)?.regulation).join('、')}) }}</a-alert></template>
       </a-form>
       <template #footer><a-space>

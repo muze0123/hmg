@@ -69,6 +69,7 @@ type PendingWork = WorkRow & {actions:WorkAction[]};
 const pendingWork=computed<PendingWork[]>(()=>{
   const result:PendingWork[]=[];
   for(const record of vehicleRecords.value){
+    if (record.sectionExecutionSubmitted === false) continue;
     const row:SubtaskRow={id:record.id,project:record.projectId || '',name:record.name,regulation:'—',status:record.status,date:record.end || '',kind:'vehicle',owner:record.executor,reviewer:record.reviewer,assignments:record.assignments};
     if(childLocked(row.project,row.status) || mainTaskClosed(row.project) || ['completed','voided','withdrawn'].includes(childDisplayStatus(row.project,row.status)))continue;
     const actions:WorkAction[]=row.status==='reviewing'?(isReviewerRow(row)?['review']:[]):canParticipateRow(row)?row.status==='pending'?['execute']:['submitting','rejected','active'].includes(row.status)?['edit']:[]:[];

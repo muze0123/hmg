@@ -1,3 +1,5 @@
+import { validExternalReview, type ExternalReviewConfig } from './externalReview';
+import { isCurrentSectionPerson } from './actions';
 import { sectionChildren, returnLaws } from '../../task-execution/data/sectionExecution';
 import { executionTransaction } from '../../../shared/executionDependencies';
 import { childLocked, requireTaskAvailable } from '../../projects/data/suspension';
@@ -23,8 +25,9 @@ export function sectionPeople(item: Item) {
   const name = (id: string) => accounts.find(account => account.accountId === id)?.name ?? id;
   return { executor: task?.executor || name(item.executor), reviewer: task?.reviewer || name(item.reviewer) };
 }
-function saveSectionExecutionInternal(item: Item, entries: SectionEntry[], submit = true, tagOwners?: Record<string, string>) {
+function saveSectionExecutionInternal(item: Item, entries: SectionEntry[], submit = true, tagOwners?: Record<string, string>, externalReview?: ExternalReviewConfig) {
   if (childLocked(item.project, item.status)) return false;
+  if (item.type === 'technical' && externalReview && (!validExternalReview(externalReview) || submit && externalReview.externalReview === undefined)) return false;
   // 待处理 / 待提交草稿 / 已驳回 / 进行中（含返工）均可保存与重新提交（2026-12-16 裁决：进行中统一开放
   // 编辑，returnedFromReview 仅数据语义；2026-12-17 二轮修复：原实现仅放行「进行中且返工」，普通进行中
   // 行从【编辑】进入后保存/提交均被拒并误报「分项状态已变化」）。
@@ -42,6 +45,7 @@ function saveSectionExecutionInternal(item: Item, entries: SectionEntry[], submi
   if (item.type === 'vehicle' && (!vehicle || !vehicle.templateSnapshot)) return false;
   if (vehicle && submit && (!vehicle.assignments?.length || vehicle.assignments.some(group => !TAG_OWNER_OPTIONS.some(owner => owner.accountId === tagOwners?.[group.tag] || owner.name === tagOwners?.[group.tag])))) return false;
   const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
+  if (item.type === 'technical' && externalReview) { item.externalReviewConfigured = true; item.externalReview = externalReview.externalReview; item.externalReviewEmail = externalReview.externalReview === true ? externalReview.externalReviewEmail?.trim() || '' : ''; }
   if (tagOwners) item.tagOwners = { ...tagOwners };
   // 车型配置保留原有整项返工；其余四类已下发任务保留固定字段与逐法规审批结论。
   // 分项整体驳回的返工范围已由 rejectSection 显式指定，不在配置重新保存时全量重置。
@@ -86,7 +90,8 @@ function saveSectionExecutionInternal(item: Item, entries: SectionEntry[], submi
     next.sectionExecutionSubmitted = !!item.executionSubmitted;
     next.sectionExecutedAt = item.executedAt;
     next.sectionDraft = !item.executionSubmitted && item.status === 'submitting';
-    if (submit && ['pending', 'submitting'].includes(next.status)) next.status = 'active';
+    // Dispatching assigns owners; filling has not started yet.
+    if (submit && vehicle.sectionExecutionSubmitted === false) next.status = 'pending';
     if (parent) next.sourceProject = JSON.parse(JSON.stringify(parent));
     saveVehicle(next);
   }
@@ -111,7 +116,7 @@ export function updateSectionEntryApproval(itemId: string, entryId: string, appr
 // 2026-12-17 用户裁决：分项审批闭环——详情页审批模式渲染【取消】【驳回】【通过】，意见必填。
 export function approveSection(itemId: string, opinion = '') {
   const item = items.find(row => row.id === itemId);
-  if (!item || childLocked(item.project, item.status) || item.status !== 'reviewing' || item.reviewer !== MOCK_CURRENT_USER.accountId) return false;
+  if (!item || childLocked(item.project, item.status) || item.status !== 'reviewing' || !isCurrentSectionPerson(item.reviewer)) return false;
   const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
   item.status = 'completed';
   item.reviewedAt = time;
@@ -119,7 +124,7 @@ export function approveSection(itemId: string, opinion = '') {
   const parent = projects.value.find(task => task.id === item.project);
   if (parent) {
     parent.history ??= [];
-    parent.history.push({ id: crypto.randomUUID(), action: 'approve', actor: MOCK_CURRENT_USER.name, time, taskCodes: [taskCode(item.type)], taskName: parent.name, comment: opinion || undefined });
+    parent.history.push({ id: crypto.randomUUID(), action: 'approve', actor: MOCK_CURRENT_USER.name, time, ...(item.type==='vehicle'?{sourceId:item.id}:{}), taskCodes: [taskCode(item.type)], taskName: parent.name, comment: opinion || undefined });
     parent.updater = MOCK_CURRENT_USER.name;
     parent.updatedAt = time;
   }
@@ -132,7 +137,7 @@ export function approveSection(itemId: string, opinion = '') {
 }
 function rejectSectionInternal(itemId: string, reason = '', childIds: string[] = []) {
   const item = items.find(row => row.id === itemId);
-  if (!item || childLocked(item.project, item.status) || item.status !== 'reviewing' || item.reviewer !== MOCK_CURRENT_USER.accountId) return false;
+  if (!item || childLocked(item.project, item.status) || item.status !== 'reviewing' || !isCurrentSectionPerson(item.reviewer)) return false;
   if (item.type !== 'vehicle' && (!childIds.length || childIds.some(id=>!sectionChildren(itemId).some(child=>child.id===id)))) return false;
   const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
   item.status = 'rejected';
@@ -143,7 +148,7 @@ function rejectSectionInternal(itemId: string, reason = '', childIds: string[] =
   if (child) { child.status = 'rejected'; child.returnedFromReview = false; }
   if (parent) {
     parent.history ??= [];
-    parent.history.push({ id: crypto.randomUUID(), action: 'reject', actor: MOCK_CURRENT_USER.name, time, taskCodes: [taskCode(item.type)], taskName: parent.name, comment: reason || undefined, nextActor: nameOf(item.executor) });
+    parent.history.push({ id: crypto.randomUUID(), action: 'reject', actor: MOCK_CURRENT_USER.name, time, ...(item.type==='vehicle'?{sourceId:item.id}:{}), taskCodes: [taskCode(item.type)], taskName: parent.name, comment: reason || undefined, nextActor: nameOf(item.executor) });
     parent.updater = MOCK_CURRENT_USER.name;
     parent.updatedAt = time;
     // 分项被驳回后主任务退出待审批聚合态（返工中）。
@@ -157,7 +162,7 @@ export function withdrawSection(itemId: string) {
   const item = items.find(row => row.id === itemId);
   // 2026-12-17 终版裁决：撤回为执行人专属，审批人不可代撤回（审批人仅可审批）。
   if (!item || childLocked(item.project, item.status) || item.status !== 'reviewing'
-    || item.executor !== MOCK_CURRENT_USER.accountId) return false;
+    || !isCurrentSectionPerson(item.executor)) return false;
   const time = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium' }).format(new Date());
   // 审批中撤回是返工，不是终态：展示为进行中，并保留返工标记开放配置入口。
   item.status = 'active';
@@ -173,6 +178,6 @@ export function withdrawSection(itemId: string) {
   return true;
 }
 
-export function saveSectionExecution(item: Item, entries: SectionEntry[], submit = true, tagOwners?: Record<string, string>) { return executionTransaction(() => saveSectionExecutionInternal(item, entries, submit, tagOwners)); }
+export function saveSectionExecution(item: Item, entries: SectionEntry[], submit = true, tagOwners?: Record<string, string>, externalReview?: ExternalReviewConfig) { return executionTransaction(() => saveSectionExecutionInternal(item, entries, submit, tagOwners, externalReview)); }
 
 export function rejectSection(itemId:string,reason='',childIds:string[]=[]){return executionTransaction(()=>rejectSectionInternal(itemId,reason,childIds));}

@@ -3,6 +3,9 @@ import {createServer} from 'vite';
 import {chromium} from 'playwright';
 const server=await createServer({server:{host:'127.0.0.1',port:0},logLevel:'error'});await server.listen();
 const browser=await chromium.launch();const page=await browser.newPage({viewport:{width:1440,height:1000}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+await page.addLocatorHandler(page.locator('.arrival-stack'), async () => {
+  while (await page.locator('.arrival-heading button').count()) await page.locator('.arrival-heading button').first().click();
+});
 try {
  const base=server.resolvedUrls.local[0];await page.goto(base+'tasks/reports');await page.locator('.dimension-tabs').waitFor();
  const result=await page.evaluate(async()=>{
@@ -25,7 +28,7 @@ try {
   check(laws('testing','PROJ-0082').find(row=>row.regulation===firstTech.regulation).status==='submitting' && laws('testing','PROJ-0082').find(row=>row.regulation===secondTech.regulation).status==='active','upstream approval releases only its matching regulation');
   core.legalAction('technical',secondTech.id,'submit');core.legalAction('technical',secondTech.id,'approve','通过');check(laws('testing','PROJ-0082').every(row=>row.status==='submitting'),'all matching upstream approvals release saved testing tasks');
   const report=section('reports','PROJ-0083');const reportLaws=laws('reports','PROJ-0083');
-  save('reports',report.id,draft=>{draft.entries.find(entry=>entry.name==='结果明细').values=['项目\t通过'];draft.entries.find(entry=>entry.name==='法规001符合性结论').values=['符合要求'];});
+  save('reports',report.id,draft=>{for(const entry of draft.entries)if(/^法规00[23]符合性结论$/.test(entry.name))entry.values=[''];draft.entries.find(entry=>entry.name==='结果明细').values=['项目\t通过'];draft.entries.find(entry=>entry.name==='法规001符合性结论').values=['符合要求'];});
   check(reportLaws[0].status==='submitting' && reportLaws.slice(1).every(row=>row.status==='active'),'one complete law is ready while siblings remain in progress');
   const before=reportLaws.map(row=>row.status).join();const actor={name:MOCK_CURRENT_USER.name,accountId:MOCK_CURRENT_USER.accountId};Object.assign(MOCK_CURRENT_USER,{name:'李四',accountId:'section-reviewer'});check(!core.legalSubmitReady('reports',reportLaws[0].id) && reportLaws.map(row=>row.status).join()===before,'permissions do not change business state');Object.assign(MOCK_CURRENT_USER,actor);
   save('reports',report.id,draft=>draft.entries.find(entry=>entry.name==='结果明细').values=['']);check(reportLaws.every(row=>row.status==='active'),'clearing a shared required value removes readiness from all affected laws');
@@ -42,6 +45,8 @@ try {
   return {checks,reportSection:report.id,reportLaw:reportLaws[1].id};
  });
  await page.evaluate(async()=>{await(await import('/src/app/localWorkspace.ts')).flushWorkspace();});
- await page.goto(`${base}tasks/reports/${result.reportLaw}/view?scope=legal`);await page.locator('.configuration-panel').waitFor();assert(await page.getByRole('button',{name:'提交',exact:true}).isDisabled());
+ await page.goto(`${base}tasks/reports/${result.reportLaw}/view?scope=legal`);await page.locator('.configuration-panel').waitFor();await page.getByRole('button',{name:'提交',exact:true}).click();
+ await page.getByText('本法规必填参数尚未全部填写并保存。',{exact:true}).waitFor();
+ assert.equal(await page.locator('.arco-modal:visible').count(),0);
  await page.evaluate(async()=>{await(await import('/src/app/localWorkspace.ts')).flushWorkspace();});await page.reload();await page.locator('.configuration-panel').waitFor();const restored=await page.evaluate(async()=>{const core=await import('/src/modules/task-execution/data/sectionExecution.ts');return {incomplete:core.children('technical').find(row=>row.project==='PROJ-0085').status,ready:core.children('reports').find(row=>row.project==='PROJ-0089').status};});assert.deepEqual(restored,{incomplete:'active',ready:'submitting'});assert.deepEqual(errors,[]);console.log(JSON.stringify({checks:result.checks,restored,errors},null,2));
 }finally{await browser.close();await server.close();}

@@ -126,7 +126,10 @@ class TaskApiTest {
   mvc.perform(multipart("/api/v1/export-templates").param("id", templateId).param("name", "Regulation form")
    .param("reviewer", "a.reviewer").param("versionId", "T-v1").header("Authorization", auth("a.executor")))
    .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("REVIEWING"));
-  var approved = send(templatePath + "/actions", "{\"action\":\"approve\",\"opinion\":\"Fields checked and approved\"}", "a.reviewer");
+  mvc.perform(post(templatePath + "/actions").header("Authorization", auth("a.reviewer"))
+   .contentType(MediaType.APPLICATION_JSON).content("{\"action\":\"reject\",\"opinion\":\"  \"}"))
+   .andExpect(status().isBadRequest());
+  var approved = send(templatePath + "/actions", "{\"action\":\"approve\"}", "a.reviewer");
   assertThat(approved.get("status").asText()).isEqualTo("COMPLETED");
   assertThat(approved.get("updatedBy").asText()).isEqualTo("a.reviewer");
   var history = approved.get("history");
